@@ -1347,7 +1347,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
 
     // API: List saved call transcripts on Google Drive (+ cached phone call timeline)
     if (pathname === '/api/call/list' && req.method === 'GET') {
-      const hasMyVoice = fs.existsSync(MY_VOICE_NPY);
+      const hasMyVoice = fs.existsSync(path.join(__dirname, 'my_voice_anchor.m4a'));
       let phoneCalls = [];
       try {
         const cachePath = path.join(__dirname, 'phone_calls_cache.json');
