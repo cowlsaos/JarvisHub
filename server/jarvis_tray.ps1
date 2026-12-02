@@ -1,4 +1,8 @@
-﻿Add-Type -AssemblyName System.Windows.Forms
+﻿$createdNew = $false
+$script:singleMutex = New-Object System.Threading.Mutex($true, "Local\JarvisHubTraySingleton", [ref]$createdNew)
+if (-not $createdNew) { exit 0 }
+
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @"
 using System;
@@ -104,7 +108,20 @@ function Start-JarvisNode {
   $script:nodeProc = [System.Diagnostics.Process]::Start($psi)
 }
 
-Start-JarvisNode
+function Ensure-JarvisNode {
+  $existing = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -match "JarvisHub\\server\.mjs" } |
+    Select-Object -First 1
+  if ($existing) {
+    try {
+      $script:nodeProc = [System.Diagnostics.Process]::GetProcessById([int]$existing.ProcessId)
+      return
+    } catch {}
+  }
+  Start-JarvisNode
+}
+
+Ensure-JarvisNode
 
 $iconOn = New-JarvisIcon $true
 $iconOff = New-JarvisIcon $false
