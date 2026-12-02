@@ -12,6 +12,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -22,6 +23,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -29,6 +31,7 @@ import android.provider.CallLog
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.View
 import android.webkit.*
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -58,6 +61,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private lateinit var webView: WebView
+    private lateinit var earTouchShield: View
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var lastBackPressedAt: Long = 0L
 
@@ -65,6 +69,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var proximitySensor: Sensor? = null
     private var proximityEnabled: Boolean = true
     private var isNearActive: Boolean = false
+    private var activeAppTab: String = "jarvis"
+    @Volatile private var isLiveCallActive: Boolean = false
+    private var proximityWakeLock: PowerManager.WakeLock? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var nearTriggerRunnable: Runnable? = null
     private val voicePlayExec = Executors.newSingleThreadExecutor()
@@ -111,10 +120,35 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val root = FrameLayout(this).apply {
             setBackgroundColor(0xFF131B31.toInt())
         }
+        val webViewContainer = FrameLayout(this).apply {
+            setBackgroundColor(0xFF131B31.toInt())
+        }
         webView = WebView(this)
         webView.setBackgroundColor(0xFF0B1020.toInt())
-        root.addView(
+        webViewContainer.addView(
             webView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            webViewContainer,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        earTouchShield = View(this).apply {
+            setBackgroundColor(0xFF000000.toInt())
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            elevation = 100f
+            setOnTouchListener { _, _ -> true }
+        }
+        root.addView(
+            earTouchShield,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -122,14 +156,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
         setContentView(root)
 
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(webViewContainer) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val bottomPad = maxOf(bars.bottom, ime.bottom)
             v.setPadding(bars.left, bars.top, bars.right, bottomPad)
             insets
         }
-        ViewCompat.requestApplyInsets(root)
+        ViewCompat.requestApplyInsets(webViewContainer)
 
         val settings = webView.settings
         settings.javaScriptEnabled = true
@@ -234,24 +268,68 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         proximitySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_PROXIMITY)
         proximityEnabled = getSharedPreferences("jarvis_prefs", MODE_PRIVATE).getBoolean("proximityEnabled", true)
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
+            proximityWakeLock = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "jarvishub:proximity").apply {
+                setReferenceCounted(false)
+            }
+        }
+        cpuWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvishub:livecall")?.apply {
+            setReferenceCounted(false)
+        }
+    }
+
+    private fun updateCallProximityProtection() {
+        runOnUiThread {
+            val onVoiceTab = (activeAppTab == "jarvis" || activeAppTab == "claude")
+            val wantProxScreenOff = proximityEnabled && (isLiveCallActive || (isNearActive && onVoiceTab))
+            try {
+                if (wantProxScreenOff) {
+                    if (proximityWakeLock?.isHeld == false) proximityWakeLock?.acquire(15 * 60 * 1000L)
+                } else {
+                    if (proximityWakeLock?.isHeld == true) proximityWakeLock?.release()
+                }
+            } catch (_: Exception) {}
+            try {
+                if (isLiveCallActive || isNearActive) {
+                    if (cpuWakeLock?.isHeld == false) cpuWakeLock?.acquire(15 * 60 * 1000L)
+                } else {
+                    if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+                }
+            } catch (_: Exception) {}
+            val showShield = proximityEnabled && isNearActive && (onVoiceTab || isLiveCallActive)
+            earTouchShield.visibility = if (showShield) View.VISIBLE else View.GONE
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        sensorManager?.unregisterListener(this)
         proximitySensor?.let {
             sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
+        updateCallProximityProtection()
         startForegroundAlertPoll()
     }
 
     override fun onPause() {
         super.onPause()
         nearTriggerRunnable?.let { mainHandler.removeCallbacks(it) }
+        nearTriggerRunnable = null
         stopForegroundAlertPoll()
-        sensorManager?.unregisterListener(this)
+        if (!isLiveCallActive && !isNearActive) {
+            sensorManager?.unregisterListener(this)
+        }
     }
 
     override fun onDestroy() {
+        sensorManager?.unregisterListener(this)
+        audioDeviceCallback?.let { cb ->
+            (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.unregisterAudioDeviceCallback(cb)
+        }
+        audioDeviceCallback = null
+        try { if (proximityWakeLock?.isHeld == true) proximityWakeLock?.release() } catch (_: Exception) {}
+        try { if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release() } catch (_: Exception) {}
         stopEarpieceInternal()
         voicePlayExec.shutdownNow()
         super.onDestroy()
@@ -273,34 +351,94 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         alertPollRunnable = null
     }
 
-    private fun routeAudioOutput(enableEarpiece: Boolean) {
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        if (enableEarpiece) {
-            volumeControlStream = AudioManager.STREAM_VOICE_CALL
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
+    private fun detectAudioRouteKind(): String {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return "none"
+        try {
+            val outDevs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            if (outDevs.any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+            }) return "bluetooth"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (am.availableCommunicationDevices.any {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                }) return "bluetooth"
+            }
+            if (outDevs.any {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }) return "wired"
+        } catch (_: Exception) {}
+        return "none"
+    }
+
+    private fun applyPreferredCommDevice(am: AudioManager) {
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devs = am.availableCommunicationDevices
-                val headset = devs.firstOrNull {
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                val bt = devs.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                }
+                val wired = devs.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
                     it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
                     it.type == AudioDeviceInfo.TYPE_USB_HEADSET
                 }
                 val earpiece = devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
-                (headset ?: earpiece)?.let { am.setCommunicationDevice(it) }
+                (bt ?: wired ?: earpiece)?.let { am.setCommunicationDevice(it) }
             } else {
                 @Suppress("DEPRECATION")
+                if (detectAudioRouteKind() == "bluetooth") {
+                    am.startBluetoothSco()
+                    am.isBluetoothScoOn = true
+                }
+                @Suppress("DEPRECATION")
                 am.isSpeakerphoneOn = false
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun routeAudioOutput(enableCallAudio: Boolean) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (enableCallAudio) {
+            volumeControlStream = AudioManager.STREAM_VOICE_CALL
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            applyPreferredCommDevice(am)
+            if (audioDeviceCallback == null) {
+                val cb = object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                        applyPreferredCommDevice(am)
+                        evalJs("window.onNativeAudioRouteChanged && window.onNativeAudioRouteChanged(${JSONObject.quote(detectAudioRouteKind())})")
+                    }
+                    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                        applyPreferredCommDevice(am)
+                        evalJs("window.onNativeAudioRouteChanged && window.onNativeAudioRouteChanged(${JSONObject.quote(detectAudioRouteKind())})")
+                    }
+                }
+                audioDeviceCallback = cb
+                am.registerAudioDeviceCallback(cb, mainHandler)
             }
         } else {
+            audioDeviceCallback?.let { am.unregisterAudioDeviceCallback(it) }
+            audioDeviceCallback = null
             volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                am.clearCommunicationDevice()
-            } else {
-                @Suppress("DEPRECATION")
-                am.isSpeakerphoneOn = false
-            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice()
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.stopBluetoothSco()
+                    @Suppress("DEPRECATION")
+                    am.isBluetoothScoOn = false
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = false
+                }
+            } catch (_: Exception) {}
             am.mode = AudioManager.MODE_NORMAL
         }
     }
@@ -320,11 +458,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (!proximityEnabled || event?.sensor?.type != Sensor.TYPE_PROXIMITY) return
         val maxRange = proximitySensor?.maximumRange ?: 5f
         val isNear = event.values[0] < minOf(maxRange, 4f)
+        val onVoiceTab = (activeAppTab == "jarvis" || activeAppTab == "claude" || isLiveCallActive)
         if (isNear) {
+            if (!onVoiceTab) return
+            earTouchShield.visibility = View.VISIBLE
             if (!isNearActive && nearTriggerRunnable == null) {
                 nearTriggerRunnable = Runnable {
                     nearTriggerRunnable = null
                     isNearActive = true
+                    updateCallProximityProtection()
                     vibrateShort(45)
                     evalJs("window.onProximityVoice && window.onProximityVoice(true)")
                 }
@@ -337,8 +479,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
             if (isNearActive) {
                 isNearActive = false
+                updateCallProximityProtection()
                 vibrateDouble()
                 evalJs("window.onProximityVoice && window.onProximityVoice(false)")
+            } else {
+                earTouchShield.visibility = View.GONE
             }
         }
     }
@@ -434,7 +579,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             - 목소리 톤, 호칭("프로님" = 나), 문맥을 종합해 화자를 반드시 `나` 또는 `상대방`으로 구분하세요.
             [받아쓰기 규칙]
             - "네", "예", "응", "아니요" 같은 짧은 응답도 절대 생략하지 말고 [MM:SS] 화자: 대사 형식으로 전부 기록하세요.
-            - 자주 쓰는 용어: 제미나이, 클로드, 헤르메스, 옵시디언, 테일스케일, 체크리스트, MyCompany, 보우캐드, 보우레이아웃스튜디오, 컨베이어, 가이드, 프레임, 대칭, 도면, CAD, BOM, 쿠팡 송파.
+            - 자주 쓰는 용어: 제미나이, 클로드, 헤르메스, 옵시디언, 테일스케일, 체크리스트, MyCompany, 오토캐드, 레이아웃스튜디오, 컨베이어, 가이드, 프레임, 대칭, 도면, CAD, BOM, A프로젝트.
             - 앞뒤 문맥과 안 맞는 엉뚱한 단어는 오디오 발음과 대조해 교정하세요.
             [출력 형식 — 3개 섹션만 출력]
             ## 핵심 요약
@@ -444,7 +589,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             ## 결정사항 및 할 일
             - **오직 나(YourName 프로)가 직접 실행·확인·회신·전달해야 할 구체적 행동(To-Do)만** 동사형으로 짧게 적으세요.
             - 단순 수량/규격 메모, 이미 끝난 합의 사실, 상대방이 알아서 할 일은 위 핵심 요약에만 쓰고 여기엔 절대 넣지 마세요.
-            - 각 항목 맨 앞에 `[현장명 또는 회사명]` 태그를 붙이세요 (예: `[쿠팡 송파] ...`).
+            - 각 항목 맨 앞에 `[현장명 또는 회사명]` 태그를 붙이세요 (예: `[A프로젝트] ...`).
             - 날짜/기한이 있는 항목만 오늘($today) 기준으로 맨 뒤에 `[기한: YYYY-MM-DD]` 또는 `[기한: YYYY-MM-DD HH:mm]`을 붙이고, 기한이 없으면 생략하세요.
             - 내가 따로 할 일이 전혀 없으면 단독 줄로 `- 특이사항 없음` 한 줄만 적으세요.
 
@@ -599,6 +744,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.READ_CALL_LOG
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.READ_MEDIA_AUDIO)
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -678,7 +826,26 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         fun isNativeApp(): Boolean = true
 
         @JavascriptInterface
-        fun getAppVersion(): String = "2.1.0"
+        fun getAppVersion(): String = "2.2.0"
+
+        @JavascriptInterface
+        fun getAudioRouteKind(): String = detectAudioRouteKind()
+
+        @JavascriptInterface
+        fun setActiveTab(tab: String) {
+            runOnUiThread {
+                activeAppTab = tab
+                updateCallProximityProtection()
+            }
+        }
+
+        @JavascriptInterface
+        fun setLiveCallActive(active: Boolean) {
+            runOnUiThread {
+                isLiveCallActive = active
+                updateCallProximityProtection()
+            }
+        }
 
         @JavascriptInterface
         fun showNativeNotification(title: String, body: String, tab: String) {
@@ -694,6 +861,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         fun setProximityEnabled(enabled: Boolean) {
             proximityEnabled = enabled
             getSharedPreferences("jarvis_prefs", MODE_PRIVATE).edit().putBoolean("proximityEnabled", enabled).apply()
+            runOnUiThread {
+                if (!enabled) isNearActive = false
+                updateCallProximityProtection()
+            }
         }
 
         @JavascriptInterface

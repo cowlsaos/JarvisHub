@@ -718,7 +718,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
             parameters: {
               type: 'OBJECT',
               properties: {
-                query: { type: 'STRING', description: '검색할 현장명, 도면번호, 품목 키워드 (예: 부천, 쿠팡, 휠소터)' },
+                query: { type: 'STRING', description: '검색할 현장명, 도면번호, 품목 키워드 (예: 물류센터, 프로젝트A, 컨베이어)' },
                 mode: { type: 'STRING', description: '검색 대상: local_text(내PC 도면 글자DB), local_path(내PC 파일경로), nas_path(NAS 경로), nas_text(NAS 글자DB). 기본값 local_path' }
               },
               required: ['query']
@@ -943,7 +943,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           const gEntries = Object.entries(readGlossary()).slice(0, 60).map(([w, r]) => `${w}→${r}`).join(', ');
           const gHint = gEntries ? `\n자주 틀리는 단어 교정(오인식→정확표기): ${gEntries}` : '';
           const sttPrompt = `이 한국어 음성을 정확하게 텍스트로 받아쓰세요. 군더더기 설명이나 따옴표 없이 받아쓴 문장만 출력하세요.
-자주 나오는 용어: MyCompany, 보우캐드, 보우레이아웃스튜디오, 스큐컨베이어, 컨베이어, 710폭, 도면, 가이드, 프레임, BOM, NAS, 옵시디언, 클로드, 제미나이, 헤르메스, 자비스, 쿠팡, 체크리스트.${gHint}`;
+자주 나오는 용어: MyCompany, 오토캐드, 레이아웃스튜디오, 스큐컨베이어, 컨베이어, 710폭, 도면, 가이드, 프레임, BOM, NAS, 옵시디언, 클로드, 제미나이, 헤르메스, 자비스, 프로젝트, 체크리스트.${gHint}`;
           const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

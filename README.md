@@ -6,7 +6,7 @@
 
 *PC(Windows)와 안드로이드 폰을 Tailscale로 직통 연결하는 개인 AI 비서 허브*
 
-[![Version](https://img.shields.io/badge/release-v2.1.0-6366f1?style=for-the-badge)](https://github.com/cowlsaos/JarvisHub)
+[![Version](https://img.shields.io/badge/release-v2.2.0-6366f1?style=for-the-badge)](https://github.com/cowlsaos/JarvisHub)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Android Kotlin](https://img.shields.io/badge/Android-Kotlin%20v2.0.0-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Gemini Live API](https://img.shields.io/badge/Gemini-2.5%20Flash%20Live-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev/)
