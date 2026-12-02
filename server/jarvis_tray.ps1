@@ -46,6 +46,8 @@ $script:nodeProc = $null
 $script:exiting = $false
 $script:lastWinSig = ""
 $script:lastCleanupDate = ""
+$script:lastNotifTs = 0
+$script:lastNotifTab = "tools"
 
 function Write-ActiveWindowSnapshot {
   try {
@@ -148,8 +150,11 @@ $tray.Add_MouseClick({
     Start-Process "http://127.0.0.1:8787"
   }
 })
+$tray.Add_BalloonTipClicked({
+  Start-Process ("http://127.0.0.1:8787/?tab=" + $script:lastNotifTab)
+})
 
-# Watchdog timer: auto-restart node if it ever exits unexpectedly
+# Watchdog timer: auto-restart node + poll native JarvisHub notifications
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 5000
 $timer.Add_Tick({
@@ -161,6 +166,18 @@ $timer.Add_Tick({
     $tray.Icon = $iconOn
     $tray.Text = "JarvisHub 실행 중 (클릭: PC 버전 열기)"
   }
+  try {
+    $res = Invoke-RestMethod -Uri ("http://127.0.0.1:8787/api/notifications/pull?client=pc&since=" + $script:lastNotifTs) -TimeoutSec 2 -ErrorAction Stop
+    if ($res -and $res.ok) {
+      if ($res.latestTs) { $script:lastNotifTs = [int64]$res.latestTs }
+      if ($res.items) {
+        foreach ($it in $res.items) {
+          $script:lastNotifTab = if ($it.tab) { [string]$it.tab } else { "tools" }
+          $tray.ShowBalloonTip(6000, [string]$it.title, [string]$it.body, [System.Windows.Forms.ToolTipIcon]::Info)
+        }
+      }
+    }
+  } catch {}
 })
 $timer.Start()
 

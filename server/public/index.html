@@ -343,11 +343,16 @@
   <main>
     <!-- TAB 1: JARVIS -->
     <section id="view-jarvis" class="view active">
+      <div id="jarvisUpdateBar" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px;background:rgba(56,189,248,0.14);border-bottom:1px solid rgba(56,189,248,0.4);font-size:12.5px;color:#bae6fd;">
+        <span>📲 새 앱 <b>v2.1.0</b> (실제 통화 수화기 · 자체 알림)</span>
+        <a href="/download/JarvisHub.apk" style="background:var(--accent);color:#061224;padding:4px 10px;border-radius:8px;font-weight:700;text-decoration:none;white-space:nowrap;">업데이트 설치</a>
+      </div>
       <div class="messages" id="jarvisMsgs">
         <div class="msg system">Tailscale 직통 연결됨 · 글로 치거나 귀에 대고(📞) 바로 대화해 보세요.</div>
       </div>
       <div id="liveCallBanner" class="hidden" style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 14px; background:rgba(34,197,94,0.14); border-top:1px solid rgba(34,197,94,0.4); font-size:13px; color:#86efac;">
-        <span id="liveCallStatus">📞 자비스 연결 중...</span>
+        <span id="liveCallStatus" style="flex:1;">📞 자비스 연결 중...</span>
+        <button id="liveAudioRouteBtn" style="background:rgba(15,23,42,0.65); color:#e2e8f0; border:1px solid rgba(148,163,184,0.4); border-radius:8px; padding:5px 10px; font-size:12px; cursor:pointer;">🔈 수화기</button>
         <button id="liveCallHangupBtn" style="background:#ef4444; color:#fff; border:none; border-radius:8px; padding:5px 12px; font-size:12.5px; font-weight:600; cursor:pointer;">끊기</button>
       </div>
       <div class="composer">
@@ -987,15 +992,44 @@ let liveAiBubble = null;
 let liveAiText = '';
 let liveLastVoiceAt = 0;
 let liveToolRunning = false;
+let liveUseEarpiece = false;
+let liveNativeAudioEndAt = 0;
 
 const liveCallBanner = document.getElementById('liveCallBanner');
 const liveCallStatus = document.getElementById('liveCallStatus');
+const liveAudioRouteBtn = document.getElementById('liveAudioRouteBtn');
 const jarvisLiveCallBtn = document.getElementById('jarvisLiveCallBtn');
+
+// Show 1-tap v2.1.0 update bar at top of Jarvis tab on older Android APK builds
+(function checkNativeAppUpdateBar() {
+  if (window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp()) {
+    const appVer = window.AndroidBridge.getAppVersion ? window.AndroidBridge.getAppVersion() : '1.x';
+    if (appVer !== '2.1.0') {
+      const bar = document.getElementById('jarvisUpdateBar');
+      if (bar) bar.classList.remove('hidden');
+    }
+  }
+})();
+
+function isLiveVoicePlaying() {
+  return liveActiveSources.length > 0 || Date.now() < liveNativeAudioEndAt;
+}
+
+function updateLiveRouteBtn() {
+  if (!liveAudioRouteBtn) return;
+  const isNative = Boolean(window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp());
+  liveAudioRouteBtn.classList.toggle('hidden', !isNative);
+  liveAudioRouteBtn.textContent = liveUseEarpiece ? '🔈 수화기' : '🔊 스피커';
+}
 
 function liveStopAllPlayback() {
   for (const s of liveActiveSources) { try { s.stop(); } catch {} }
   liveActiveSources = [];
+  liveNativeAudioEndAt = 0;
   if (livePlayCtx) liveNextPlayTime = livePlayCtx.currentTime;
+  if (window.AndroidBridge && window.AndroidBridge.stopEarpiecePlayback) {
+    try { window.AndroidBridge.stopEarpiecePlayback(); } catch {}
+  }
 }
 
 function liveFlushTurnToHistory() {
@@ -1008,6 +1042,13 @@ function liveFlushTurnToHistory() {
 }
 
 function livePlayPcm24k(b64) {
+  // Route voice cleanly through Android native AudioTrack (USAGE_VOICE_COMMUNICATION -> top earpiece!)
+  if (liveUseEarpiece && window.AndroidBridge && window.AndroidBridge.playEarpiecePcm24k) {
+    const estSamples = Math.floor((b64.length * 3 / 4) / 2);
+    liveNativeAudioEndAt = Math.max(Date.now(), liveNativeAudioEndAt) + Math.round((estSamples / 24000) * 1000);
+    try { window.AndroidBridge.playEarpiecePcm24k(b64); } catch {}
+    return;
+  }
   if (!livePlayCtx) return;
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
@@ -1020,7 +1061,14 @@ function livePlayPcm24k(b64) {
   for (let i = 0; i < samples; i++) ch[i] = view.getInt16(i * 2, true) / 32768;
   const src = livePlayCtx.createBufferSource();
   src.buffer = buf;
-  src.connect(livePlayCtx.destination);
+  if (liveUseEarpiece) {
+    const g = livePlayCtx.createGain();
+    g.gain.value = 0.2;
+    src.connect(g);
+    g.connect(livePlayCtx.destination);
+  } else {
+    src.connect(livePlayCtx.destination);
+  }
   const startAt = Math.max(livePlayCtx.currentTime, liveNextPlayTime);
   src.start(startAt);
   liveNextPlayTime = startAt + buf.duration;
@@ -1050,15 +1098,18 @@ function downsampleTo16kBase64(float32, inRate) {
 async function startJarvisLiveCall(useEarpiece = false) {
   if (liveActive) return;
   liveActive = true;
+  liveUseEarpiece = Boolean(useEarpiece);
+  liveNativeAudioEndAt = 0;
   liveStartAt = Date.now();
   liveLastVoiceAt = Date.now();
   liveUserBubble = null; liveUserText = '';
   liveAiBubble = null; liveAiText = '';
   liveCallBanner.classList.remove('hidden');
+  updateLiveRouteBtn();
   liveCallStatus.textContent = '📞 자비스 연결 중...';
   jarvisLiveCallBtn.classList.add('recording');
-  if (useEarpiece && window.AndroidBridge && window.AndroidBridge.setEarpieceMode) {
-    try { window.AndroidBridge.setEarpieceMode(true); } catch {}
+  if (window.AndroidBridge && window.AndroidBridge.setEarpieceMode) {
+    try { window.AndroidBridge.setEarpieceMode(liveUseEarpiece); } catch {}
   }
 
   try {
@@ -1130,7 +1181,7 @@ async function startJarvisLiveCall(useEarpiece = false) {
         const responses = [];
         try {
           for (const fc of msg.toolCall.functionCalls) {
-            const toolLabel = { search_nas: '도면/NAS 검색', search_calls: '통화 기록 검색', get_calendar_and_todos: '일정/할일 조회', add_todo: '할 일 등록', read_slack: '슬랙 조회', read_mail: '메일 조회', ask_hermes: '헤르메스 심층 분석' }[fc.name] || fc.name;
+            const toolLabel = { search_nas: '도면/NAS 검색', search_calls: '통화 기록 검색', get_calendar_and_todos: '일정/할일 조회', add_todo: '할 일 등록', read_slack: '슬랙 조회', read_mail: '메일 조회', get_pc_activity: 'PC 창 기록 조회', ask_hermes: '헤르메스 심층 분석' }[fc.name] || fc.name;
             liveCallStatus.textContent = `🔍 ${toolLabel} 중...`;
             try {
               const tr = await fetch('/api/live/tool', {
@@ -1188,7 +1239,8 @@ async function startJarvisLiveCall(useEarpiece = false) {
         liveFlushTurnToHistory();
         if (window.__liveHangupAfterTurn) {
           window.__liveHangupAfterTurn = false;
-          setTimeout(() => { if (liveActive && liveActiveSources.length === 0) stopJarvisLiveCall(); }, 800);
+          const waitLeft = Math.max(800, (liveNativeAudioEndAt - Date.now()) + 300);
+          setTimeout(() => { if (liveActive && !isLiveVoicePlaying()) stopJarvisLiveCall(); }, waitLeft);
         }
       }
     };
@@ -1205,7 +1257,7 @@ async function startJarvisLiveCall(useEarpiece = false) {
         liveCallStatus.textContent = `📞 자비스 통화 중 · ${mm}:${ss} (이달 ${liveMonthlyMin}분)`;
       }
       // Cost-saving: auto hangup after 20s of total silence (only when NOT speaking and NOT running a tool!)
-      if (!liveToolRunning && liveActiveSources.length === 0 && (Date.now() - liveLastVoiceAt) > 20000) {
+      if (!liveToolRunning && !isLiveVoicePlaying() && (Date.now() - liveLastVoiceAt) > 20000) {
         showToast('💤 20초 무음 감지 → 비용 절약을 위해 통화를 자동 종료했습니다.');
         stopJarvisLiveCall();
       }
@@ -1220,6 +1272,7 @@ function stopJarvisLiveCall() {
   if (!liveActive && !liveWs) return;
   const elapsedSec = liveStartAt ? Math.max(1, Math.round((Date.now() - liveStartAt) / 1000)) : 0;
   liveActive = false;
+  liveUseEarpiece = false;
   if (liveTimerId) { clearInterval(liveTimerId); liveTimerId = null; }
   liveFlushTurnToHistory();
   liveStopAllPlayback();
@@ -1236,6 +1289,17 @@ function stopJarvisLiveCall() {
   if (elapsedSec > 0) {
     fetch('/api/live/usage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seconds: elapsedSec }) }).catch(() => {});
   }
+}
+
+if (liveAudioRouteBtn) {
+  liveAudioRouteBtn.addEventListener('click', () => {
+    liveUseEarpiece = !liveUseEarpiece;
+    updateLiveRouteBtn();
+    if (window.AndroidBridge && window.AndroidBridge.setEarpieceMode) {
+      try { window.AndroidBridge.setEarpieceMode(liveUseEarpiece); } catch {}
+    }
+    showToast(liveUseEarpiece ? '🔈 실제 통화 수화기 모드로 전환됨' : '🔊 스피커 모드로 전환됨');
+  });
 }
 
 jarvisLiveCallBtn.addEventListener('click', () => {
@@ -1255,19 +1319,21 @@ window.onProximityVoice = (isNear) => {
   }
   if (isNear) {
     window.__liveHangupAfterTurn = false;
+    liveUseEarpiece = true;
+    updateLiveRouteBtn();
+    if (window.AndroidBridge && window.AndroidBridge.setEarpieceMode) {
+      try { window.AndroidBridge.setEarpieceMode(true); } catch {}
+    }
     if (!document.getElementById('view-jarvis').classList.contains('active')) {
       document.querySelector('nav button[data-tab="jarvis"]').click();
     }
-    startJarvisLiveCall(true); // Instant 0.5s Live Call in earpiece mode!
+    startJarvisLiveCall(true); // Instant 0.5s Live Call in real earpiece AudioTrack mode!
   } else {
-    // 귀에서 떼더라도 방금 말을 했거나 자비스가 대답 중이면 답변을 끝까지 들려준 뒤 자동 종료!
-    if (window.AndroidBridge && window.AndroidBridge.setEarpieceMode) {
-      try { window.AndroidBridge.setEarpieceMode(false); } catch {}
-    }
-    if (liveActive && (liveUserText.trim() || liveAiText.trim() || liveActiveSources.length > 0)) {
+    // Keep earpiece mode active until playback finishes so slight ear movement never blasts speaker!
+    if (liveActive && (liveUserText.trim() || liveAiText.trim() || isLiveVoicePlaying())) {
       window.__liveHangupAfterTurn = true;
-      liveCallStatus.textContent = '🔊 자비스 답변 완료 후 자동 종료...';
-      setTimeout(() => { if (window.__liveHangupAfterTurn && liveActive && liveActiveSources.length === 0) stopJarvisLiveCall(); }, 6000);
+      liveCallStatus.textContent = '🔈 수화기 답변 완료 후 자동 종료...';
+      setTimeout(() => { if (window.__liveHangupAfterTurn && liveActive && !isLiveVoicePlaying()) stopJarvisLiveCall(); }, 7000);
     } else {
       stopJarvisLiveCall();
     }
@@ -2493,13 +2559,13 @@ async function loadDailyReport() {
     if (!p.ok) throw new Error(p.error || '펄스 로드 실패');
     toolResult.innerHTML = '';
 
-    // Native app v2.0.0 update banner if running older APK
+    // Native app v2.1.0 update banner if running older APK
     if (window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp()) {
       const appVer = window.AndroidBridge.getAppVersion ? window.AndroidBridge.getAppVersion() : '1.x';
-      if (appVer !== '2.0.0') {
+      if (appVer !== '2.1.0') {
         const up = document.createElement('div');
         up.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;margin-bottom:12px;border-radius:10px;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.4);font-size:12.5px;';
-        up.innerHTML = `<span>📲 새 안드로이드 앱 <b>v2.0.0</b> 출시됨 (현재 ${escapeHtml(appVer)})</span><a href="/download/JarvisHub.apk" style="background:var(--accent);color:#061224;padding:5px 10px;border-radius:8px;font-weight:700;text-decoration:none;white-space:nowrap;">업데이트 설치</a>`;
+        up.innerHTML = `<span>📲 새 안드로이드 앱 <b>v2.1.0</b> 출시됨 (현재 ${escapeHtml(appVer)})</span><a href="/download/JarvisHub.apk" style="background:var(--accent);color:#061224;padding:5px 10px;border-radius:8px;font-weight:700;text-decoration:none;white-space:nowrap;">업데이트 설치</a>`;
         toolResult.appendChild(up);
       }
     }
@@ -2516,20 +2582,23 @@ async function loadDailyReport() {
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button id="pulseProactiveToggleBtn" class="${p.proactiveEnabled ? 'btn-ok' : ''}" style="padding:4px 9px;font-size:11.5px;">${proBtnLabel}</button>
-        <button id="pulseTestBriefBtn" style="padding:4px 9px;font-size:11.5px;">✈️ 텔레그램 브리핑 테스트</button>
+        <button id="pulseTestBriefBtn" style="padding:4px 9px;font-size:11.5px;">🔔 내 앱 알림 테스트</button>
       </div>`;
     toolResult.appendChild(strip);
     strip.querySelector('#pulseProactiveToggleBtn').addEventListener('click', async () => {
       const r = await fetch('/api/proactive/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
       const d = await r.json();
-      showToast(d.enabled ? '🔔 선제비서 (아침 브리핑·메일 감시·긴급할일 알림) 켜짐' : '🔕 선제비서 꺼짐');
+      showToast(d.enabled ? '🔔 선제비서 (아침 브리핑·메일 감시·긴급할일 자체 알림) 켜짐' : '🔕 선제비서 꺼짐');
       loadDailyReport();
     });
     strip.querySelector('#pulseTestBriefBtn').addEventListener('click', async () => {
-      showToast('✈️ 텔레그램으로 아침 브리핑 전송 중...');
+      showToast('🔔 JarvisHub 자체 알림 발송 중...');
       const r = await fetch('/api/proactive/trigger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'morning' }) });
       const d = await r.json();
-      showToast(d.sent ? '✅ 텔레그램(@Your_Jarvis_Bot)으로 브리핑 발송 완료!' : '⚠️ 전송 실패 (설정 확인)');
+      if (d.item && window.AndroidBridge && window.AndroidBridge.showNativeNotification) {
+        try { window.AndroidBridge.showNativeNotification(d.item.title, d.item.body, 'tools'); } catch {}
+      }
+      showToast(d.sent ? '✅ JarvisHub 자체 알림 발송 완료! (PC 트레이·휴대폰 상단바)' : '⚠️ 발송 실패');
     });
 
     const mkCard = (title) => {
@@ -2845,8 +2914,9 @@ window.addEventListener('focus', syncCurrentViewOnResume);
 
 // Auto-trigger deep links from Android Notification / Home Screen Widget
 const urlParams = new URLSearchParams(location.search);
-if (urlParams.get('tab') === 'tools') {
-  document.querySelector('nav button[data-tab="tools"]').click();
+const initTab = urlParams.get('tab');
+if (initTab === 'tools' || initTab === 'calls' || initTab === 'jarvis') {
+  document.querySelector(`nav button[data-tab="${initTab}"]`).click();
 } else if (urlParams.get('action') === 'latest_call') {
   document.querySelector('nav button[data-tab="calls"]').click();
   setTimeout(() => {

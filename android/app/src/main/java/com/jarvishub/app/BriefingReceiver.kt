@@ -20,12 +20,31 @@ class BriefingReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_MORNING = "com.jarvishub.app.BRIEFING_MORNING"
         const val ACTION_EVENING = "com.jarvishub.app.BRIEFING_EVENING"
+        const val ACTION_POLL_ALERTS = "com.jarvishub.app.POLL_ALERTS"
         private const val CHANNEL_ID = "jarvis_briefing"
-        private const val HUB_BRIEFING_URL = "https://your-pc.your-tailnet.ts.net/api/briefing/daily"
+        private const val ALERT_CHANNEL_ID = "jarvis_alerts"
+        private const val HUB_BASE_URL = "https://your-pc.your-tailnet.ts.net"
+        private const val HUB_BRIEFING_URL = "$HUB_BASE_URL/api/briefing/daily"
 
         fun scheduleDailyBriefings(context: Context) {
-            scheduleSlot(context, ACTION_MORNING, 8, 0, 1001)
-            scheduleSlot(context, ACTION_EVENING, 17, 30, 1002)
+            scheduleSlot(context, ACTION_MORNING, 8, 10, 1001)
+            scheduleSlot(context, ACTION_EVENING, 17, 15, 1002)
+            scheduleAlertPoll(context)
+        }
+
+        fun scheduleAlertPoll(context: Context) {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(context, BriefingReceiver::class.java).apply { action = ACTION_POLL_ALERTS }
+            val pi = PendingIntent.getBroadcast(
+                context, 1003, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val triggerAt = System.currentTimeMillis() + 15 * 60 * 1000L
+            try {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            } catch (_: Exception) {
+                am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }
         }
 
         private fun scheduleSlot(context: Context, action: String, hour: Int, minute: Int, reqCode: Int) {
@@ -53,6 +72,78 @@ class BriefingReceiver : BroadcastReceiver() {
                 am.set(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
             }
         }
+
+        @Synchronized
+        fun pollServerNotifications(context: Context) {
+            try {
+                val prefs = context.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
+                val since = prefs.getLong("lastNotifTs", 0L)
+                val conn = (URL("$HUB_BASE_URL/api/notifications/pull?client=phone&since=$since").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6000
+                    readTimeout = 8000
+                }
+                if (conn.responseCode == 200) {
+                    val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+                    val j = JSONObject(raw)
+                    if (j.optBoolean("ok", false)) {
+                        val latestTs = j.optLong("latestTs", 0L)
+                        val arr = j.optJSONArray("items")
+                        if (arr != null && since > 0L) {
+                            for (i in 0 until arr.length()) {
+                                val it = arr.getJSONObject(i)
+                                val id = (it.optLong("ts", System.currentTimeMillis()) % 100000L).toInt() + 3000 + i
+                                postJarvisNotification(
+                                    context,
+                                    it.optString("title", "JarvisHub"),
+                                    it.optString("body", ""),
+                                    it.optString("tab", "tools"),
+                                    id
+                                )
+                            }
+                        }
+                        if (latestTs > since) {
+                            prefs.edit().putLong("lastNotifTs", latestTs).apply()
+                        } else if (since == 0L) {
+                            prefs.edit().putLong("lastNotifTs", System.currentTimeMillis()).apply()
+                        }
+                    }
+                }
+                conn.disconnect()
+            } catch (_: Exception) {}
+        }
+
+        fun postJarvisNotification(context: Context, title: String, body: String, tab: String = "tools", notifId: Int = 2010) {
+            if (body.isBlank()) return
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(
+                    NotificationChannel(ALERT_CHANNEL_ID, "자비스 선제 비서 알림", NotificationManager.IMPORTANCE_HIGH)
+                )
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "자비스 일일 브리핑", NotificationManager.IMPORTANCE_DEFAULT)
+                )
+            }
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                action = "com.jarvishub.app.ACTION_OPEN_BRIEFING"
+                putExtra("tab", tab)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                context, notifId, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body.lines().firstOrNull() ?: body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(notifId, notif)
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
@@ -61,6 +152,19 @@ class BriefingReceiver : BroadcastReceiver() {
             scheduleDailyBriefings(context)
             return
         }
+        if (act == ACTION_POLL_ALERTS) {
+            scheduleAlertPoll(context)
+            val pending = goAsync()
+            thread {
+                try {
+                    pollServerNotifications(context)
+                } finally {
+                    pending.finish()
+                }
+            }
+            return
+        }
+
         val slot = if (act == ACTION_MORNING) "morning" else "evening"
         scheduleDailyBriefings(context)
 
@@ -69,6 +173,7 @@ class BriefingReceiver : BroadcastReceiver() {
             try {
                 var title = if (slot == "morning") "☀️ 자비스 아침 브리핑" else "🌆 자비스 퇴근 전 점검"
                 var body = ""
+                var hasTodos = true
 
                 // 1. Try PC JarvisHub server first (includes calendar + todos)
                 try {
@@ -83,13 +188,18 @@ class BriefingReceiver : BroadcastReceiver() {
                         if (j.optBoolean("ok", false)) {
                             title = j.optString("title", title)
                             body = j.optString("summary", "")
+                            if (slot == "evening" && j.optJSONArray("todayTodos")?.length() == 0) {
+                                hasTodos = false
+                            }
                         }
                     }
                     conn.disconnect()
                 } catch (_: Exception) {}
 
-                // 2. Fallback: read Google Calendar directly via Apps Script (works even when PC is off!)
-                if (body.isBlank()) {
+                if (slot == "evening" && !hasTodos) return@thread
+
+                // 2. Fallback for morning: read Google Calendar directly via Apps Script (works even when PC is off!)
+                if (body.isBlank() && slot == "morning") {
                     val prefs = context.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
                     val scriptUrl = prefs.getString("appsScriptUrl", "") ?: ""
                     val token = prefs.getString("appsScriptToken", "") ?: ""
@@ -135,36 +245,11 @@ class BriefingReceiver : BroadcastReceiver() {
                 }
 
                 if (body.isNotBlank()) {
-                    showNotification(context, title, body, if (slot == "morning") 2001 else 2002)
+                    postJarvisNotification(context, title, body, "tools", if (slot == "morning") 2001 else 2002)
                 }
             } finally {
                 pendingResult.finish()
             }
         }
-    }
-
-    private fun showNotification(context: Context, title: String, body: String, notifId: Int) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CHANNEL_ID, "자비스 일일 브리핑", NotificationManager.IMPORTANCE_DEFAULT)
-            nm.createNotificationChannel(ch)
-        }
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            action = "com.jarvishub.app.ACTION_OPEN_BRIEFING"
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pi = PendingIntent.getActivity(
-            context, notifId, openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(body.lines().firstOrNull() ?: body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setAutoCancel(true)
-            .setContentIntent(pi)
-            .build()
-        nm.notify(notifId, notif)
     }
 }

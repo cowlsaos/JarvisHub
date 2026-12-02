@@ -58,11 +58,12 @@
 
         <receiver
             android:name=".BriefingReceiver"
-            android:exported="false">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="com.jarvishub.app.BRIEFING_MORNING" />
                 <action android:name="com.jarvishub.app.BRIEFING_EVENING" />
+                <action android:name="com.jarvishub.app.POLL_ALERTS" />
             </intent-filter>
         </receiver>
 

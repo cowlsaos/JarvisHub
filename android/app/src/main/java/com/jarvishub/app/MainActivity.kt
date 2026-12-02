@@ -11,7 +11,11 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -41,6 +45,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity(), SensorEventListener {
@@ -62,6 +67,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var isNearActive: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var nearTriggerRunnable: Runnable? = null
+    private val voicePlayExec = Executors.newSingleThreadExecutor()
+    @Volatile private var earpieceTrack: AudioTrack? = null
+    private var alertPollRunnable: Runnable? = null
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -214,7 +222,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val startUrl = when (intent?.action) {
             "com.jarvishub.app.ACTION_LATEST_CALL" -> "${HUB_URL}?action=latest_call"
-            "com.jarvishub.app.ACTION_OPEN_BRIEFING" -> "${HUB_URL}?tab=tools"
+            "com.jarvishub.app.ACTION_OPEN_BRIEFING" -> "${HUB_URL}?tab=${URLEncoder.encode(intent.getStringExtra("tab") ?: "tools", "UTF-8")}"
             else -> HUB_URL
         }
         webView.loadUrl(startUrl)
@@ -233,12 +241,77 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         proximitySensor?.let {
             sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
+        startForegroundAlertPoll()
     }
 
     override fun onPause() {
         super.onPause()
         nearTriggerRunnable?.let { mainHandler.removeCallbacks(it) }
+        stopForegroundAlertPoll()
         sensorManager?.unregisterListener(this)
+    }
+
+    override fun onDestroy() {
+        stopEarpieceInternal()
+        voicePlayExec.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun startForegroundAlertPoll() {
+        stopForegroundAlertPoll()
+        alertPollRunnable = object : Runnable {
+            override fun run() {
+                thread { BriefingReceiver.pollServerNotifications(this@MainActivity) }
+                mainHandler.postDelayed(this, 15000L)
+            }
+        }
+        mainHandler.postDelayed(alertPollRunnable!!, 2500L)
+    }
+
+    private fun stopForegroundAlertPoll() {
+        alertPollRunnable?.let { mainHandler.removeCallbacks(it) }
+        alertPollRunnable = null
+    }
+
+    private fun routeAudioOutput(enableEarpiece: Boolean) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (enableEarpiece) {
+            volumeControlStream = AudioManager.STREAM_VOICE_CALL
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devs = am.availableCommunicationDevices
+                val headset = devs.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                }
+                val earpiece = devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                (headset ?: earpiece)?.let { am.setCommunicationDevice(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
+            }
+        } else {
+            volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
+            }
+            am.mode = AudioManager.MODE_NORMAL
+        }
+    }
+
+    private fun stopEarpieceInternal() {
+        try {
+            earpieceTrack?.let { tr ->
+                if (tr.playState == AudioTrack.PLAYSTATE_PLAYING) tr.pause()
+                tr.flush()
+            }
+        } catch (_: Exception) {}
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
@@ -484,7 +557,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (intent.action == "com.jarvishub.app.ACTION_LATEST_CALL") {
             webView.loadUrl("${HUB_URL}?action=latest_call")
         } else if (intent.action == "com.jarvishub.app.ACTION_OPEN_BRIEFING") {
-            webView.loadUrl("${HUB_URL}?tab=tools")
+            val tab = intent.getStringExtra("tab") ?: "tools"
+            webView.loadUrl("${HUB_URL}?tab=${URLEncoder.encode(tab, "UTF-8")}")
         } else if (intent.action == Intent.ACTION_SEND) {
             handleShareIntent(intent)
         }
@@ -604,7 +678,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         fun isNativeApp(): Boolean = true
 
         @JavascriptInterface
-        fun getAppVersion(): String = "2.0.0"
+        fun getAppVersion(): String = "2.1.0"
+
+        @JavascriptInterface
+        fun showNativeNotification(title: String, body: String, tab: String) {
+            getSharedPreferences("jarvis_prefs", MODE_PRIVATE)
+                .edit().putLong("lastNotifTs", System.currentTimeMillis()).apply()
+            BriefingReceiver.postJarvisNotification(this@MainActivity, title, body, tab.ifBlank { "tools" }, 2099)
+        }
 
         @JavascriptInterface
         fun getProximityEnabled(): Boolean = proximityEnabled
@@ -619,16 +700,48 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         fun setEarpieceMode(enabled: Boolean) {
             runOnUiThread {
                 try {
-                    val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runOnUiThread
-                    if (enabled) {
-                        am.mode = AudioManager.MODE_IN_COMMUNICATION
-                        am.isSpeakerphoneOn = false
-                    } else {
-                        am.isSpeakerphoneOn = false
-                        am.mode = AudioManager.MODE_NORMAL
-                    }
+                    routeAudioOutput(enabled)
+                    if (!enabled) stopEarpieceInternal()
                 } catch (_: Exception) {}
             }
+        }
+
+        @JavascriptInterface
+        fun playEarpiecePcm24k(b64: String) {
+            if (b64.isBlank()) return
+            voicePlayExec.execute {
+                try {
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    if (bytes.isEmpty()) return@execute
+                    var tr = earpieceTrack
+                    if (tr == null || tr.state != AudioTrack.STATE_INITIALIZED) {
+                        val minBuf = AudioTrack.getMinBufferSize(24000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                        val attrs = AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                        val fmt = AudioFormat.Builder()
+                            .setSampleRate(24000)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .build()
+                        tr = AudioTrack.Builder()
+                            .setAudioAttributes(attrs)
+                            .setAudioFormat(fmt)
+                            .setBufferSizeInBytes(maxOf(minBuf * 2, 9600))
+                            .setTransferMode(AudioTrack.MODE_STREAM)
+                            .build()
+                        earpieceTrack = tr
+                    }
+                    if (tr.playState != AudioTrack.PLAYSTATE_PLAYING) tr.play()
+                    tr.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING)
+                } catch (_: Exception) {}
+            }
+        }
+
+        @JavascriptInterface
+        fun stopEarpiecePlayback() {
+            voicePlayExec.execute { stopEarpieceInternal() }
         }
 
         @JavascriptInterface

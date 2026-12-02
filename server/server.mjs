@@ -114,20 +114,28 @@ function writeProactiveState(st) {
     fs.writeFileSync(PROACTIVE_STATE_FILE, JSON.stringify(clean, null, 2), 'utf8');
   } catch {}
 }
-async function sendTelegramMessage(text) {
-  const env = readEnvMap();
-  const token = env.TELEGRAM_BOT_TOKEN;
-  const chatId = env.TELEGRAM_HOME_CHANNEL || (env.TELEGRAM_ALLOWED_USERS || '').split(',')[0].trim();
-  if (!token || !chatId || !text) return false;
+const NOTIF_QUEUE_FILE = path.join(__dirname, 'notifications_queue.json');
+function readNotificationsQueue() {
   try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text: String(text).slice(0, 3900), disable_web_page_preview: true }),
-    });
-    const j = await res.json();
-    return Boolean(j.ok);
-  } catch { return false; }
+    if (!fs.existsSync(NOTIF_QUEUE_FILE)) return [];
+    const arr = JSON.parse(fs.readFileSync(NOTIF_QUEUE_FILE, 'utf8') || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+function enqueueAppNotification({ title, body, tab = 'tools' }) {
+  const queue = readNotificationsQueue();
+  const item = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    ts: Date.now(),
+    title: String(title || 'JarvisHub'),
+    body: String(body || '').slice(0, 1200),
+    tab: String(tab || 'tools'),
+  };
+  queue.push(item);
+  try {
+    fs.writeFileSync(NOTIF_QUEUE_FILE, JSON.stringify(queue.slice(-60), null, 2), 'utf8');
+  } catch {}
+  return item;
 }
 async function fetchCalendarEvents(startIso, endIso) {
   const cfg = readBridgeConfig();
@@ -633,6 +641,18 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // API: Native JarvisHub App Notification Queue (PC Tray + Android App)
+    if (pathname === '/api/notifications/pull' && req.method === 'GET') {
+      const since = Number(url.searchParams.get('since') || 0);
+      const queue = readNotificationsQueue();
+      const latestTs = queue.length ? queue[queue.length - 1].ts : Date.now();
+      if (since <= 0) {
+        return jsonResponse(res, 200, { ok: true, latestTs, items: [] });
+      }
+      const items = queue.filter(x => Number(x.ts || 0) > since);
+      return jsonResponse(res, 200, { ok: true, latestTs, items });
+    }
+
     // API: Proactive Chief-of-Staff Controls
     if (pathname === '/api/proactive/toggle' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
@@ -648,8 +668,9 @@ const server = http.createServer(async (req, res) => {
       if (!msg && type === 'evening') {
         msg = `🌆 [자비스 퇴근 전 점검] (${localDateStr()})\n오늘 마감 미완료 할 일이 모두 처리되어 깨끗합니다!`;
       }
-      const sent = await sendTelegramMessage(msg);
-      return jsonResponse(res, 200, { ok: sent, sent, preview: msg });
+      const title = type === 'evening' ? '🌆 자비스 퇴근 전 점검' : `☀️ 자비스 아침 브리핑 (${localDateStr()})`;
+      const item = enqueueAppNotification({ title, body: msg, tab: 'tools' });
+      return jsonResponse(res, 200, { ok: true, sent: true, item, preview: msg });
     }
 
     // API: Unified Jarvis Live Voice (Gemini 2.5 Flash Native Audio + ALL 8 PC Tools!)
@@ -1919,7 +1940,7 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
         const gdriveMdPath = path.join(GDRIVE_CALL_TEXT_DIR, finalMdName);
         fs.writeFileSync(gdriveMdPath, mdContent, 'utf8');
 
-        // 3. Proactive Post-Call Urgent Action Hook (alert via Telegram if due today or tomorrow!)
+        // 3. Proactive Post-Call Urgent Action Hook (notify JarvisHub PC Tray + Android App!)
         try {
           const todayStr = localDateStr();
           const tmrStr = localDateStr(new Date(Date.now() + 86400000));
@@ -1932,7 +1953,11 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
             if (st.enabled !== false && !st.notifiedCalls.includes(finalMdName)) {
               st.notifiedCalls.push(finalMdName);
               writeProactiveState(st);
-              sendTelegramMessage(`📞 [긴급 할 일 감지] ${finalMdName.replace(/\.md$/, '')}\n${urgentLines.join('\n')}`).catch(() => {});
+              enqueueAppNotification({
+                title: '📞 통화 긴급 마감 할 일 감지',
+                body: `${finalMdName.replace(/\.md$/, '')}\n${urgentLines.join('\n')}`,
+                tab: 'calls',
+              });
             }
           }
         } catch {}
@@ -1988,8 +2013,12 @@ async function checkHiworksMailAndAlert(st) {
   }
   const fresh = parsed.filter(x => x.id > st.lastSeenMailId && !/\(광고\)|\[광고\]|광고|뉴스레터|newsletter|마케팅/i.test(`${x.subject} ${x.from}`));
   if (fresh.length) {
-    const body = fresh.slice(0, 4).map(m => `• ${m.subject}\n  (${m.from}, ${m.date})`).join('\n');
-    await sendTelegramMessage(`📧 [자비스] 새 회사 메일 도착 (${fresh.length}건)\n${body}`);
+    const body = fresh.slice(0, 4).map(m => `• ${m.subject} (${m.from}, ${m.date})`).join('\n');
+    enqueueAppNotification({
+      title: `📧 새 회사 메일 도착 (${fresh.length}건)`,
+      body,
+      tab: 'jarvis',
+    });
   }
   if (maxId > st.lastSeenMailId) {
     st.lastSeenMailId = maxId;
@@ -2012,7 +2041,8 @@ async function runProactiveTick() {
     // 1. Weekday Morning Briefing (08:10 ~ 08:25)
     if (isWeekday && hm >= 8 * 60 + 10 && hm <= 8 * 60 + 25 && st.morningSentDate !== todayStr) {
       const msg = await buildProactiveBriefingText('morning');
-      if (msg && await sendTelegramMessage(msg)) {
+      if (msg) {
+        enqueueAppNotification({ title: `☀️ 자비스 아침 브리핑 (${todayStr})`, body: msg, tab: 'tools' });
         st.morningSentDate = todayStr;
         writeProactiveState(st);
       }
@@ -2022,7 +2052,9 @@ async function runProactiveTick() {
       const msg = await buildProactiveBriefingText('evening');
       st.eveningSentDate = todayStr;
       writeProactiveState(st);
-      if (msg) await sendTelegramMessage(msg);
+      if (msg) {
+        enqueueAppNotification({ title: `🌆 자비스 퇴근 전 점검 (${todayStr})`, body: msg, tab: 'tools' });
+      }
     }
     // 3. Hiworks Mail Baseline (always) + New Mail Watcher (weekdays 08:30 ~ 18:30 every 30 min)
     if (!st.lastSeenMailId || (isWeekday && hm >= 8 * 60 + 30 && hm <= 18 * 60 + 30 && (Date.now() - (st.lastMailCheckAt || 0)) >= 30 * 60 * 1000)) {
