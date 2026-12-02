@@ -480,9 +480,10 @@
     <section id="view-tools" class="view">
       <div class="toolbar">
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
-          <button class="btn-accent" id="subReportBtn">📅 리포트</button>
+          <button class="btn-accent" id="subReportBtn">📊 펄스</button>
           <button id="subTodoBtn">✅ 할 일</button>
           <button id="subCalBtn">🗓️ 달력</button>
+          <button id="subTelosBtn">🎯 목표·맥락</button>
           <button id="subNasBtn">🗂️ NAS</button>
           <button id="subObsBtn">🧠 목차</button>
         </div>
@@ -520,6 +521,13 @@
 let hermesSessionId = localStorage.getItem('jarvis_hermes_sid') || '';
 let selectedClaudeSession = null;
 let currentCallFileName = '';
+let lastChatHistKey = '';
+let activeToolsSubTab = 'subReportBtn';
+
+function localDateStr(d = new Date()) {
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
 
 function showToast(msg) {
   const t = document.createElement('div');
@@ -702,6 +710,9 @@ async function loadJarvisChatHistory() {
     const res = await fetch('/api/chat/history');
     const data = await res.json();
     if (data.ok && Array.isArray(data.messages) && data.messages.length) {
+      const key = data.messages.length + '|' + (data.messages[data.messages.length - 1]?.ts || 0);
+      if (key === lastChatHistKey) return;
+      lastChatHistKey = key;
       jarvisMsgs.innerHTML = '';
       for (const m of data.messages) {
         const prefix = m.via === 'voice' ? '📞 ' : '';
@@ -975,6 +986,7 @@ let liveUserText = '';
 let liveAiBubble = null;
 let liveAiText = '';
 let liveLastVoiceAt = 0;
+let liveToolRunning = false;
 
 const liveCallBanner = document.getElementById('liveCallBanner');
 const liveCallStatus = document.getElementById('liveCallStatus');
@@ -1113,25 +1125,32 @@ async function startJarvisLiveCall(useEarpiece = false) {
       }
 
       if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls)) {
+        liveToolRunning = true;
         liveLastVoiceAt = Date.now();
         const responses = [];
-        for (const fc of msg.toolCall.functionCalls) {
-          const toolLabel = { search_nas: '도면/NAS 검색', search_calls: '통화 기록 검색', get_calendar_and_todos: '일정/할일 조회', add_todo: '할 일 등록', read_slack: '슬랙 조회', read_mail: '메일 조회', ask_hermes: '헤르메스 심층 분석' }[fc.name] || fc.name;
-          liveCallStatus.textContent = `🔍 ${toolLabel} 중...`;
-          try {
-            const tr = await fetch('/api/live/tool', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: fc.name, args: fc.args || {} }),
-            });
-            const td = await tr.json();
-            responses.push({ id: fc.id, name: fc.name, response: { result: td.result || '결과 없음' } });
-          } catch (te) {
-            responses.push({ id: fc.id, name: fc.name, response: { error: te.message } });
+        try {
+          for (const fc of msg.toolCall.functionCalls) {
+            const toolLabel = { search_nas: '도면/NAS 검색', search_calls: '통화 기록 검색', get_calendar_and_todos: '일정/할일 조회', add_todo: '할 일 등록', read_slack: '슬랙 조회', read_mail: '메일 조회', ask_hermes: '헤르메스 심층 분석' }[fc.name] || fc.name;
+            liveCallStatus.textContent = `🔍 ${toolLabel} 중...`;
+            try {
+              const tr = await fetch('/api/live/tool', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: fc.name, args: fc.args || {} }),
+              });
+              const td = await tr.json();
+              responses.push({ id: fc.id, name: fc.name, response: { result: td.result || '결과 없음' } });
+            } catch (te) {
+              responses.push({ id: fc.id, name: fc.name, response: { error: te.message } });
+            }
           }
-        }
-        if (liveWs && liveWs.readyState === WebSocket.OPEN) {
-          liveWs.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+          if (liveWs && liveWs.readyState === WebSocket.OPEN) {
+            liveWs.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+          }
+        } finally {
+          liveToolRunning = false;
+          liveLastVoiceAt = Date.now();
+          if (liveActive) liveCallStatus.textContent = '🔊 검색 완료 · 자비스 응답 준비 중...';
         }
         return;
       }
@@ -1185,8 +1204,8 @@ async function startJarvisLiveCall(useEarpiece = false) {
       if (!liveCallStatus.textContent.startsWith('🔍')) {
         liveCallStatus.textContent = `📞 자비스 통화 중 · ${mm}:${ss} (이달 ${liveMonthlyMin}분)`;
       }
-      // Cost-saving: auto hangup after 20s of total silence (when AI is not speaking)
-      if (liveActiveSources.length === 0 && (Date.now() - liveLastVoiceAt) > 20000) {
+      // Cost-saving: auto hangup after 20s of total silence (only when NOT speaking and NOT running a tool!)
+      if (!liveToolRunning && liveActiveSources.length === 0 && (Date.now() - liveLastVoiceAt) > 20000) {
         showToast('💤 20초 무음 감지 → 비용 절약을 위해 통화를 자동 종료했습니다.');
         stopJarvisLiveCall();
       }
@@ -1288,11 +1307,10 @@ window.onLatestCallDone = async (rawJson) => {
       callStatusBar.textContent = `📞 전체 ${cachedTimeline.length}건 · 분석 완료 ${analyzedCnt}건`;
       renderCallTimeline(document.getElementById('callSearchInput').value);
     }
-    if (data.content) {
-      showCallContent(data.fileName, data.content);
-    } else {
+    const doneLabel = doneStem.replace(/^통화\s*/, '').slice(0, 32);
+    showToast(`✅ 통화 분석 완료: ${doneLabel}`);
+    if (!hit) {
       await loadCallList();
-      openCallFile(data.fileName);
     }
   } catch (e) {
     callStatusBar.textContent = '❌ 실패: ' + e.message;
@@ -1319,13 +1337,16 @@ function extractActionItems(md) {
 function parseCallDisplay(rawName, fallbackMs) {
   const stem = String(rawName || '').replace(/\.(md|m4a|mp3|wav|ogg|amr|3gp)$/i, '');
   let tsMs = fallbackMs || 0;
-  // Parse Galaxy timestamp like _20261201151110027 or _261201_151110
+  // Parse Galaxy timestamps: _20261201151110027 (YYYYMMDDHHMMSS) OR _261202_082348 (YYMMDD_HHMMSS)
   const mFull = stem.match(/_(20\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/);
+  const mShort = !mFull && stem.match(/_(\d{2})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/);
   if (mFull) {
     tsMs = new Date(`${mFull[1]}-${mFull[2]}-${mFull[3]}T${mFull[4]}:${mFull[5]}:${mFull[6]}`).getTime();
+  } else if (mShort) {
+    tsMs = new Date(`20${mShort[1]}-${mShort[2]}-${mShort[3]}T${mShort[4]}:${mShort[5]}:${mShort[6]}`).getTime();
   }
   const cleanName = stem
-    .replace(/^통화\s*녹음\s*/, '')
+    .replace(/^통화\s*(?:녹음\s*)?/, '')
     .replace(/_20\d{12,17}$/, '')
     .replace(/_\d{6}_\d{6}$/, '')
     .trim() || stem;
@@ -2191,7 +2212,7 @@ meetingRecActionBtn.addEventListener('click', async () => {
 
 // 4) Vision Photo/PDF Attach + Android Share Target Handler
 async function sendVisionToJarvis(base64, mimeType, fileName, customPrompt) {
-  switchTab('jarvis');
+  document.querySelector('nav button[data-tab="jarvis"]').click();
   appendMsg(jarvisMsgs, 'user', `📷 [${fileName || '공유 파일'}] ${customPrompt || '내용 분석 및 핵심 정리해 줘'}`);
   const wait = appendMsg(jarvisMsgs, 'system', '🔍 이미지/문서 분석 중...');
   try {
@@ -2203,7 +2224,7 @@ async function sendVisionToJarvis(base64, mimeType, fileName, customPrompt) {
     const data = await res.json();
     wait.remove();
     if (!data.ok) throw new Error(data.error || '분석 실패');
-    appendMsg(jarvisMsgs, 'bot', data.reply, true);
+    appendMsg(jarvisMsgs, 'assistant', data.reply);
   } catch (e) {
     wait.textContent = '❌ 분석 오류: ' + e.message;
   }
@@ -2211,9 +2232,9 @@ async function sendVisionToJarvis(base64, mimeType, fileName, customPrompt) {
 window.onSharedMedia = (b64, mime, name, text) => {
   if (b64) sendVisionToJarvis(b64, mime, name, text);
   else if (text) {
-    switchTab('jarvis');
+    document.querySelector('nav button[data-tab="jarvis"]').click();
     jarvisInput.value = text;
-    jarvisSend.click();
+    document.getElementById('jarvisSend').click();
   }
 };
 const jarvisPhotoInput = document.getElementById('jarvisPhotoInput');
@@ -2249,16 +2270,16 @@ callFileInput.addEventListener('change', async () => {
   } catch (e) { callStatusBar.textContent = '❌ 실패: ' + e.message; }
 });
 
-// TAB 4: Daily Report / Todos / NAS / Obsidian
+// TAB 4: Pulse / Todos / Calendar / TELOS / NAS / Obsidian
 const toolResult = document.getElementById('toolResult');
 const nasSearchBar = document.getElementById('nasSearchBar');
 const todoAddBar = document.getElementById('todoAddBar');
 const nasMode = document.getElementById('nasMode');
-const subBtns = ['subReportBtn', 'subTodoBtn', 'subCalBtn', 'subNasBtn', 'subObsBtn'];
+const subBtns = ['subReportBtn', 'subTodoBtn', 'subCalBtn', 'subTelosBtn', 'subNasBtn', 'subObsBtn'];
 
 let calYear = new Date().getFullYear();
 let calMonth = new Date().getMonth(); // 0-indexed
-let calSelectedDate = new Date().toISOString().slice(0, 10);
+let calSelectedDate = localDateStr();
 
 async function loadCalendarView() {
   setSubTab('subCalBtn');
@@ -2303,7 +2324,7 @@ async function loadCalendarView() {
   const startDow = firstDay.getDay();
   const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
   const prevDays = new Date(calYear, calMonth, 0).getDate();
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = localDateStr();
 
   toolResult.innerHTML = '';
 
@@ -2456,6 +2477,7 @@ async function loadCalendarView() {
 document.getElementById('subCalBtn').addEventListener('click', loadCalendarView);
 
 function setSubTab(activeId) {
+  activeToolsSubTab = activeId;
   subBtns.forEach(id => document.getElementById(id).classList.toggle('btn-accent', id === activeId));
   nasSearchBar.classList.toggle('hidden', activeId !== 'subNasBtn');
   nasMode.classList.toggle('hidden', activeId !== 'subNasBtn');
@@ -2464,10 +2486,161 @@ function setSubTab(activeId) {
 
 async function loadDailyReport() {
   setSubTab('subReportBtn');
-  toolResult.innerHTML = '📅 일일 리포트 취합 중...';
-  const res = await fetch('/api/report/daily');
+  toolResult.innerHTML = '📊 펄스 대시보드 불러오는 중...';
+  try {
+    const res = await fetch('/api/pulse');
+    const p = await res.json();
+    if (!p.ok) throw new Error(p.error || '펄스 로드 실패');
+    toolResult.innerHTML = '';
+
+    // Native app v2.0.0 update banner if running older APK
+    if (window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp()) {
+      const appVer = window.AndroidBridge.getAppVersion ? window.AndroidBridge.getAppVersion() : '1.x';
+      if (appVer !== '2.0.0') {
+        const up = document.createElement('div');
+        up.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;margin-bottom:12px;border-radius:10px;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.4);font-size:12.5px;';
+        up.innerHTML = `<span>📲 새 안드로이드 앱 <b>v2.0.0</b> 출시됨 (현재 ${escapeHtml(appVer)})</span><a href="/download/JarvisHub.apk" style="background:var(--accent);color:#061224;padding:5px 10px;border-radius:8px;font-weight:700;text-decoration:none;white-space:nowrap;">업데이트 설치</a>`;
+        toolResult.appendChild(up);
+      }
+    }
+
+    // Status & Proactive Chief-of-Staff Strip
+    const strip = document.createElement('div');
+    strip.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:10px 12px;margin-bottom:12px;background:var(--bg);border:1px solid var(--border);border-radius:12px;font-size:12.5px;';
+    const proBtnLabel = p.proactiveEnabled ? '🔔 선제비서 ON' : '🔕 선제비서 OFF';
+    strip.innerHTML = `
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+        <strong style="color:var(--accent);">⚡ ${escapeHtml(p.todayStr)} Pulse</strong>
+        <span>📞 이달 통화 <b>${p.monthlyLiveMinutes || 0}분</b></span>
+        <span>🤖 클로드 <b>${p.claudeSessionCount || 0}세션</b></span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button id="pulseProactiveToggleBtn" class="${p.proactiveEnabled ? 'btn-ok' : ''}" style="padding:4px 9px;font-size:11.5px;">${proBtnLabel}</button>
+        <button id="pulseTestBriefBtn" style="padding:4px 9px;font-size:11.5px;">✈️ 텔레그램 브리핑 테스트</button>
+      </div>`;
+    toolResult.appendChild(strip);
+    strip.querySelector('#pulseProactiveToggleBtn').addEventListener('click', async () => {
+      const r = await fetch('/api/proactive/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+      const d = await r.json();
+      showToast(d.enabled ? '🔔 선제비서 (아침 브리핑·메일 감시·긴급할일 알림) 켜짐' : '🔕 선제비서 꺼짐');
+      loadDailyReport();
+    });
+    strip.querySelector('#pulseTestBriefBtn').addEventListener('click', async () => {
+      showToast('✈️ 텔레그램으로 아침 브리핑 전송 중...');
+      const r = await fetch('/api/proactive/trigger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'morning' }) });
+      const d = await r.json();
+      showToast(d.sent ? '✅ 텔레그램(@Your_Jarvis_Bot)으로 브리핑 발송 완료!' : '⚠️ 전송 실패 (설정 확인)');
+    });
+
+    const mkCard = (title) => {
+      const c = document.createElement('div');
+      c.style.cssText = 'background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:10px;';
+      c.innerHTML = `<div style="font-weight:700;font-size:13.5px;color:var(--accent);margin-bottom:8px;">${title}</div>`;
+      return c;
+    };
+
+    // Card 1: Today Schedule & Urgent To-Dos
+    const c1 = mkCard(`📅 오늘 일정 (${(p.todayEvents || []).length}건) · 마감 할 일 (오늘 ${p.todayDueCount || 0} / 지연 ${p.overdueCount || 0} / 전체 ${(p.todos || []).length}건)`);
+    if (p.todayEvents && p.todayEvents.length) {
+      for (const ev of p.todayEvents) {
+        const d = document.createElement('div');
+        d.style.cssText = 'padding:4px 0;font-size:13px;';
+        d.innerHTML = `<span class="badge" style="background:rgba(139,92,246,0.22);color:#c4b5fd;margin-right:6px;">${escapeHtml(ev.startTime || '종일')}</span>${escapeHtml(String(ev.title || '').replace(/^\[자비스\]\s*/, ''))}`;
+        c1.appendChild(d);
+      }
+    } else {
+      c1.innerHTML += '<div style="font-size:12.5px;color:var(--muted);margin-bottom:6px;">오늘 구글 캘린더 일정 없음</div>';
+    }
+    const showTodos = (p.todos || []).slice(0, 6);
+    for (const it of showTodos) {
+      const row = document.createElement('label');
+      row.className = 'check-item';
+      row.style.cssText = 'display:flex;align-items:flex-start;gap:8px;padding:5px 0;border-top:1px solid #1e293b;font-size:13px;';
+      const dueTag = it.due ? `<span style="color:#fbbf24;font-size:11px;margin-right:4px;">[~${escapeHtml(it.due)}]</span>` : '';
+      const txt = it.text.replace(/\[기한:[^\]]+\]/g, '').replace(/\*\([^)]+\)\*$/g, '').trim();
+      row.innerHTML = `<input type="checkbox" /><span>${dueTag}${escapeHtml(txt)}</span>`;
+      row.querySelector('input').addEventListener('change', async () => {
+        await fetch('/api/todos/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idx: it.idx }) });
+        showToast('✅ 완료 처리 & 캘린더 동기화됨!');
+        loadDailyReport();
+      });
+      c1.appendChild(row);
+    }
+    toolResult.appendChild(c1);
+
+    // Card 2: TELOS Active Priorities
+    const c2 = mkCard('🎯 핵심 진행 현장 · 목표 (TELOS)');
+    if (p.telosPriorities && p.telosPriorities.length) {
+      for (const pr of p.telosPriorities) {
+        const d = document.createElement('div');
+        d.style.cssText = 'font-size:12.5px;padding:3px 0;line-height:1.45;';
+        d.innerHTML = inlineFmt(pr);
+        c2.appendChild(d);
+      }
+    } else {
+      c2.innerHTML += '<div style="font-size:12.5px;color:var(--muted);">TELOS가 비어 있습니다.</div>';
+    }
+    const editTelosBtn = document.createElement('button');
+    editTelosBtn.textContent = '✏️ 목표·맥락 편집';
+    editTelosBtn.style.cssText = 'margin-top:8px;padding:4px 10px;font-size:11.5px;';
+    editTelosBtn.addEventListener('click', loadTelosEditor);
+    c2.appendChild(editTelosBtn);
+    toolResult.appendChild(c2);
+
+    // Card 3: Recent Calls
+    const c3 = mkCard(`📞 최근 분석된 통화 (${(p.recentCalls || []).length}건)`);
+    if (p.recentCalls && p.recentCalls.length) {
+      for (const rc of p.recentCalls) {
+        const item = document.createElement('div');
+        item.style.cssText = 'padding:6px 0;border-top:1px solid #1e293b;cursor:pointer;';
+        const cleanSum = String(rc.summary || '').split('\n').filter(l => l.trim()).slice(0, 2).join(' · ').replace(/\*\*/g, '');
+        item.innerHTML = `<div style="font-weight:600;font-size:13px;color:#7dd3fc;">${escapeHtml(rc.stem)}</div><div style="font-size:12px;color:#cbd5e1;margin-top:2px;">${escapeHtml(cleanSum.slice(0, 140))}</div>`;
+        item.addEventListener('click', () => {
+          document.querySelector('nav button[data-tab="calls"]').click();
+          openCallFile(rc.fileName);
+        });
+        c3.appendChild(item);
+      }
+    } else {
+      c3.innerHTML += '<div style="font-size:12.5px;color:var(--muted);">최근 72시간 내 분석된 통화가 없습니다.</div>';
+    }
+    toolResult.appendChild(c3);
+
+    // Card 4: Today PC Window Activity Timeline
+    const c4 = mkCard(`🖥️ 오늘 내 PC 작업 창 기록 (${(p.recentWindows || []).length}건)`);
+    if (p.recentWindows && p.recentWindows.length) {
+      for (const w of [...p.recentWindows].reverse()) {
+        const d = document.createElement('div');
+        d.style.cssText = 'font-size:12px;color:#cbd5e1;padding:2px 0;font-family:monospace;';
+        d.textContent = w;
+        c4.appendChild(d);
+      }
+    } else {
+      c4.innerHTML += '<div style="font-size:12.5px;color:var(--muted);">아직 기록된 창 전환이 없습니다 (1분마다 자동 기록).</div>';
+    }
+    toolResult.appendChild(c4);
+  } catch (e) {
+    toolResult.innerHTML = `<p style="color:#f87171;">❌ 펄스 대시보드 오류: ${escapeHtml(e.message)}</p>`;
+  }
+}
+
+async function loadTelosEditor() {
+  setSubTab('subTelosBtn');
+  toolResult.innerHTML = '🎯 TELOS 불러오는 중...';
+  const res = await fetch('/api/telos');
   const data = await res.json();
-  toolResult.innerHTML = renderMarkdown(data.markdown || '리포트 없음');
+  toolResult.innerHTML = `
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">🎯 자비스 채팅·0.5초 실시간 전화·아침 브리핑이 항상 참고하는 내 업무 나침반 (<code>TELOS.md</code>)입니다.</div>
+    <textarea id="telosTextarea" rows="16" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px;font-size:13px;line-height:1.5;resize:vertical;outline:none;">${escapeHtml(data.content || '')}</textarea>
+    <div style="display:flex;gap:8px;margin-top:8px;">
+      <button class="btn-ok" id="saveTelosBtn" style="flex:1;">💾 TELOS 저장 (자비스 즉시 반영)</button>
+    </div>`;
+  document.getElementById('saveTelosBtn').addEventListener('click', async () => {
+    const content = document.getElementById('telosTextarea').value;
+    const sr = await fetch('/api/telos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content }) });
+    const sd = await sr.json();
+    showToast(sd.ok ? '✅ TELOS 저장 완료! 자비스가 바로 기억합니다.' : '❌ 저장 실패');
+  });
 }
 
 function openCalendarLink(rawText) {
@@ -2611,6 +2784,7 @@ document.getElementById('newTodoInput').addEventListener('keydown', e => { if (e
 
 document.getElementById('subReportBtn').addEventListener('click', loadDailyReport);
 document.getElementById('subTodoBtn').addEventListener('click', loadTodos);
+document.getElementById('subTelosBtn').addEventListener('click', loadTelosEditor);
 document.getElementById('subNasBtn').addEventListener('click', () => {
   setSubTab('subNasBtn');
   toolResult.innerHTML = '<p style="color:var(--muted)">설계 NAS 검색어를 입력하세요. 결과 경로를 터치하면 바로 복사됩니다!</p>';
@@ -2651,9 +2825,29 @@ window.handleAppBack = () => {
   return false;
 };
 
-// Auto-trigger latest call analysis when launched from Home Screen Widget
+// Auto-sync PC <-> Phone views cleanly when returning to the app/browser tab
+let lastAutoSyncAt = 0;
+function syncCurrentViewOnResume() {
+  const now = Date.now();
+  if (now - lastAutoSyncAt < 15000) return;
+  lastAutoSyncAt = now;
+  if (!liveActive) loadJarvisChatHistory();
+  if (document.getElementById('view-calls').classList.contains('active') && !callListPane.classList.contains('hidden')) {
+    loadCallList();
+  } else if (document.getElementById('view-tools').classList.contains('active')) {
+    if (activeToolsSubTab === 'subReportBtn') loadDailyReport();
+    else if (activeToolsSubTab === 'subTodoBtn') loadTodos();
+    else if (activeToolsSubTab === 'subCalBtn') loadCalendarView();
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncCurrentViewOnResume(); });
+window.addEventListener('focus', syncCurrentViewOnResume);
+
+// Auto-trigger deep links from Android Notification / Home Screen Widget
 const urlParams = new URLSearchParams(location.search);
-if (urlParams.get('action') === 'latest_call') {
+if (urlParams.get('tab') === 'tools') {
+  document.querySelector('nav button[data-tab="tools"]').click();
+} else if (urlParams.get('action') === 'latest_call') {
   document.querySelector('nav button[data-tab="calls"]').click();
   setTimeout(() => {
     if (window.AndroidBridge && window.AndroidBridge.uploadLatestCall) {

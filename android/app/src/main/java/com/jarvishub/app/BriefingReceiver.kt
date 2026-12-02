@@ -21,7 +21,7 @@ class BriefingReceiver : BroadcastReceiver() {
         const val ACTION_MORNING = "com.jarvishub.app.BRIEFING_MORNING"
         const val ACTION_EVENING = "com.jarvishub.app.BRIEFING_EVENING"
         private const val CHANNEL_ID = "jarvis_briefing"
-        private const val HUB_BRIEFING_URL = "https://YOUR-PC.YOUR-TAILNET.ts.net/api/briefing/daily"
+        private const val HUB_BRIEFING_URL = "https://your-pc.your-tailnet.ts.net/api/briefing/daily"
 
         fun scheduleDailyBriefings(context: Context) {
             scheduleSlot(context, ACTION_MORNING, 8, 0, 1001)

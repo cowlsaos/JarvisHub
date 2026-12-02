@@ -179,29 +179,44 @@ export async function analyzeCallWithGemini(audioPath, originalFilename) {
     parts.push(audioPart);
     parts.push({ text: prompt });
 
-    const genRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts }],
-        generationConfig: {
-          temperature: 0.1,
-        },
-      }),
-    });
+    const safetySettings = [
+      { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+    ];
 
-    const genJson = await genRes.json();
-    if (!genRes.ok) {
-      throw new Error(`Gemini API 오류 (${genRes.status}): ${genJson.error?.message || JSON.stringify(genJson)}`);
+    const callModel = async (targetModel, reqParts) => {
+      const genRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: reqParts }],
+          generationConfig: { temperature: 0.1 },
+          safetySettings,
+        }),
+      });
+      const genJson = await genRes.json();
+      if (!genRes.ok) {
+        throw new Error(`Gemini API 오류 (${genRes.status}): ${genJson.error?.message || JSON.stringify(genJson)}`);
+      }
+      const txt = (genJson.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
+      return { txt, finishReason: genJson.candidates?.[0]?.finishReason || '' };
+    };
+
+    const singleAudioParts = [audioPart, { text: prompt }];
+    let usedModel = model;
+    let resObj = await callModel(model, parts);
+    if (!resObj.txt && parts.length > 2) {
+      // Retry without voice anchor if dual-audio triggered empty response
+      resObj = await callModel(model, singleAudioParts);
     }
-
-    const text = (genJson.candidates?.[0]?.content?.parts || [])
-      .map(p => p.text || '')
-      .join('')
-      .trim();
-
-    if (!text) throw new Error('Gemini가 빈 응답을 반환했습니다.');
-    return { ok: true, model, markdown: text };
+    if (!resObj.txt && model !== 'gemini-3.5-flash-lite') {
+      usedModel = 'gemini-3.5-flash-lite';
+      resObj = await callModel(usedModel, singleAudioParts);
+    }
+    if (!resObj.txt) throw new Error(`Gemini가 빈 응답을 반환했습니다 (${resObj.finishReason || 'empty'}).`);
+    return { ok: true, model: usedModel, markdown: resObj.txt };
   } finally {
     if (uploadedFileName) {
       fetch(`https://generativelanguage.googleapis.com/v1beta/${uploadedFileName}?key=${encodeURIComponent(apiKey)}`, {

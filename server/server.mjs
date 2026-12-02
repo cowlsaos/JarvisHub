@@ -7,6 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { analyzeCallWithGemini } from './analyze_call_gemini.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Never crash the server on stray client disconnects or background promise rejections
+const logFatal = (tag, err) => {
+  try { fs.appendFileSync(path.join(__dirname, 'server_error.log'), `[${new Date().toISOString()}] ${tag}: ${err?.stack || err}\n`); } catch {}
+};
+process.on('uncaughtException', (err) => logFatal('uncaughtException', err));
+process.on('unhandledRejection', (err) => logFatal('unhandledRejection', err));
+
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PORT = Number(process.env.JARVIS_PORT) || 8787;
 const HOST = process.env.JARVIS_HOST || '0.0.0.0';
@@ -22,14 +29,26 @@ const PROJECTS_DIR = path.join(HOME, '.claude', 'projects');
 const NAS_DIR = 'D:\\\\NAS_Search_Tools';
 const OBSIDIAN_INDEX = 'D:\\\\Obsidian\\\\second-brain\\wiki\\index.md';
 const OBSIDIAN_TODO = 'D:\\\\Obsidian\\\\second-brain\\wiki\\todo.md';
+const OBSIDIAN_TELOS = 'D:\\\\Obsidian\\\\second-brain\\wiki\\TELOS.md';
 const GDRIVE_CALL_AUDIO_DIR = 'G:\\내 드라이브\\통화기록\\원본';
 const GDRIVE_CALL_TEXT_DIR = 'G:\\내 드라이브\\통화기록\\텍스트';
 const GDRIVE_TODO_ACTIVE = 'G:\\내 드라이브\\통화기록\\할일목록.md';
 const GDRIVE_TODO_DONE = 'G:\\내 드라이브\\통화기록\\완료한일.md';
-const MY_VOICE_NPY = 'D:\\JarvisHub\\models\\my_voice.npy';
+const WINDOW_HISTORY_DIR = path.join(__dirname, 'window_history');
+const PROACTIVE_STATE_FILE = path.join(__dirname, 'proactive_state.json');
+const CHAT_HISTORY_FILE = path.join(__dirname, 'chat_history.json');
+const LIVE_USAGE_FILE = path.join(__dirname, 'live_usage.json');
 const CONFIG_JSON = path.join(__dirname, 'jarvis_config.json');
 const GLOSSARY_JSON = path.join(__dirname, 'custom_glossary.json');
 const GDRIVE_GLOSSARY_JSON = 'G:\\내 드라이브\\통화기록\\용어사전.json';
+
+function localDateStr(d = new Date()) {
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function localMonthStr(d = new Date()) {
+  return localDateStr(d).slice(0, 7);
+}
 function readBridgeConfig() {
   try { return JSON.parse(fs.readFileSync(CONFIG_JSON, 'utf8')); } catch { return {}; }
 }
@@ -48,18 +67,88 @@ function writeGlossary(items) {
     fs.writeFileSync(GDRIVE_GLOSSARY_JSON, txt, 'utf8');
   } catch {}
 }
-
 function loadAppConfig() {
   try { return JSON.parse(fs.readFileSync(CONFIG_JSON, 'utf8')); } catch { return {}; }
 }
 function saveAppConfig(cfg) {
   fs.writeFileSync(CONFIG_JSON, JSON.stringify(cfg, null, 2), 'utf8');
 }
-function readGeminiKeyFromEnv() {
+function readEnvMap() {
   const envPath = path.join(LOCAL_APPDATA, 'hermes', '.env');
-  if (!fs.existsSync(envPath)) return '';
-  const m = fs.readFileSync(envPath, 'utf8').match(/^GEMINI_API_KEY=(.+)$/m);
-  return m ? m[1].trim() : '';
+  const out = {};
+  if (!fs.existsSync(envPath)) return out;
+  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t.startsWith('#') || !t.includes('=')) continue;
+    const idx = t.indexOf('=');
+    out[t.slice(0, idx).trim()] = t.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
+  }
+  return out;
+}
+function readGeminiKeyFromEnv() {
+  return readEnvMap().GEMINI_API_KEY || '';
+}
+function readTelosText() {
+  try { return fs.existsSync(OBSIDIAN_TELOS) ? fs.readFileSync(OBSIDIAN_TELOS, 'utf8').trim() : ''; } catch { return ''; }
+}
+function readChatHistory() {
+  try { return fs.existsSync(CHAT_HISTORY_FILE) ? JSON.parse(fs.readFileSync(CHAT_HISTORY_FILE, 'utf8') || '[]') : []; } catch { return []; }
+}
+function appendChatHistory(item) {
+  try {
+    const arr = readChatHistory();
+    arr.push({ role: item.role === 'user' ? 'user' : 'ai', text: String(item.text || ''), via: item.via || 'text', ts: Date.now() });
+    fs.writeFileSync(CHAT_HISTORY_FILE, JSON.stringify(arr.slice(-200), null, 2), 'utf8');
+  } catch {}
+}
+function readProactiveState() {
+  const def = { enabled: true, morningSentDate: '', eveningSentDate: '', lastMailCheckAt: 0, lastSeenMailId: 0, notifiedCalls: [] };
+  try {
+    if (!fs.existsSync(PROACTIVE_STATE_FILE)) return def;
+    return { ...def, ...JSON.parse(fs.readFileSync(PROACTIVE_STATE_FILE, 'utf8') || '{}') };
+  } catch { return def; }
+}
+function writeProactiveState(st) {
+  try {
+    const clean = { ...st, notifiedCalls: Array.isArray(st.notifiedCalls) ? st.notifiedCalls.slice(-100) : [] };
+    fs.writeFileSync(PROACTIVE_STATE_FILE, JSON.stringify(clean, null, 2), 'utf8');
+  } catch {}
+}
+async function sendTelegramMessage(text) {
+  const env = readEnvMap();
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const chatId = env.TELEGRAM_HOME_CHANNEL || (env.TELEGRAM_ALLOWED_USERS || '').split(',')[0].trim();
+  if (!token || !chatId || !text) return false;
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text: String(text).slice(0, 3900), disable_web_page_preview: true }),
+    });
+    const j = await res.json();
+    return Boolean(j.ok);
+  } catch { return false; }
+}
+async function fetchCalendarEvents(startIso, endIso) {
+  const cfg = readBridgeConfig();
+  if (!cfg.appsScriptUrl) return { ok: false, events: [], error: 'No Apps Script URL' };
+  const cacheKey = `${startIso}|${endIso}`;
+  globalThis.__calCache = globalThis.__calCache || new Map();
+  const cached = globalThis.__calCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 60000) return cached.data;
+  try {
+    const u = new URL(cfg.appsScriptUrl);
+    u.searchParams.set('action', 'calendar_events');
+    u.searchParams.set('token', cfg.appsScriptToken || '');
+    if (startIso) u.searchParams.set('start', startIso);
+    if (endIso) u.searchParams.set('end', endIso);
+    const gRes = await fetch(u.toString(), { redirect: 'follow' });
+    const data = await gRes.json();
+    if (data.ok) globalThis.__calCache.set(cacheKey, { ts: Date.now(), data });
+    return data;
+  } catch (e) {
+    return { ok: false, events: [], error: String(e.message || e) };
+  }
 }
 
 // Find hermes venv python that has faster_whisper
@@ -226,6 +315,133 @@ function readClaudeHistory(sessionId, limit = 16) {
   }
 }
 
+function parseDueDate(text) {
+  const m = String(text || '').match(/\[기한:\s*(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?)\]/);
+  return m ? m[1] : '';
+}
+function readTodoLines(filePath) {
+  if (!fs.existsSync(filePath)) return [];
+  const items = [];
+  for (const line of fs.readFileSync(filePath, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*-\s*\[( |x|X)\]\s*(.+)$/);
+    if (m) items.push({ done: m[1].toLowerCase() === 'x', text: m[2].trim(), due: parseDueDate(m[2]) });
+  }
+  return items;
+}
+function writeActiveTodos(activeItems) {
+  const sorted = [...activeItems].sort((a, b) => {
+    if (a.due && b.due) return a.due.localeCompare(b.due);
+    if (a.due) return -1;
+    if (b.due) return 1;
+    return 0;
+  });
+  const md = '# 진행 중인 할 일 (JarvisHub)\n\n' + sorted.map(it => `- [ ] ${it.text}`).join('\n') + '\n';
+  fs.mkdirSync(path.dirname(GDRIVE_TODO_ACTIVE), { recursive: true });
+  fs.writeFileSync(GDRIVE_TODO_ACTIVE, md, 'utf8');
+  fs.mkdirSync(path.dirname(OBSIDIAN_TODO), { recursive: true });
+  fs.writeFileSync(OBSIDIAN_TODO, md, 'utf8');
+  return sorted;
+}
+function appendDoneTodo(text) {
+  const today = localDateStr();
+  fs.mkdirSync(path.dirname(GDRIVE_TODO_DONE), { recursive: true });
+  const existing = fs.existsSync(GDRIVE_TODO_DONE) ? fs.readFileSync(GDRIVE_TODO_DONE, 'utf8') : '# 완료한 할 일 (JarvisHub)\n\n';
+  const next = existing.trimEnd() + `\n- [x] ${text} *(완료: ${today})*\n`;
+  fs.writeFileSync(GDRIVE_TODO_DONE, next, 'utf8');
+}
+function getActiveTodos() {
+  if (fs.existsSync(GDRIVE_TODO_ACTIVE)) {
+    return readTodoLines(GDRIVE_TODO_ACTIVE).filter(it => !it.done);
+  }
+  if (fs.existsSync(OBSIDIAN_TODO)) {
+    const active = readTodoLines(OBSIDIAN_TODO).filter(it => !it.done);
+    if (active.length) return writeActiveTodos(active);
+  }
+  return [];
+}
+function getMonthlyLiveMinutes() {
+  const ym = localMonthStr();
+  try {
+    if (fs.existsSync(LIVE_USAGE_FILE)) {
+      const usage = JSON.parse(fs.readFileSync(LIVE_USAGE_FILE, 'utf8') || '{}');
+      return Number(((usage[ym] || 0) / 60).toFixed(1));
+    }
+  } catch {}
+  return 0;
+}
+function extractTelosPriorities() {
+  const raw = readTelosText();
+  if (!raw) return [];
+  const sec = raw.match(/##\s*2\.[^\n]*\r?\n([\s\S]*?)(?:\r?\n##\s|$)/);
+  const block = sec ? sec[1] : raw;
+  return block.split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith('- ')).map(l => l.slice(2).trim());
+}
+function readRecentCallsList(hours = 72, maxItems = 5) {
+  const list = [];
+  if (!fs.existsSync(GDRIVE_CALL_TEXT_DIR)) return list;
+  const cutoff = Date.now() - hours * 3600 * 1000;
+  const files = fs.readdirSync(GDRIVE_CALL_TEXT_DIR)
+    .filter(f => f.endsWith('.md'))
+    .map(f => ({ name: f, mtime: fs.statSync(path.join(GDRIVE_CALL_TEXT_DIR, f)).mtimeMs }))
+    .filter(f => f.mtime >= cutoff)
+    .sort((a, b) => b.mtime - a.mtime)
+    .slice(0, maxItems);
+  for (const f of files) {
+    const txt = fs.readFileSync(path.join(GDRIVE_CALL_TEXT_DIR, f.name), 'utf8');
+    const sumMatch = txt.match(/## 핵심 요약\r?\n([\s\S]*?)(?:\r?\n## |\s*$)/);
+    const actMatch = txt.match(/## 결정사항 및 할 일\r?\n([\s\S]*?)(?:\r?\n## |\s*$)/);
+    list.push({
+      fileName: f.name,
+      stem: f.name.replace(/\.md$/, ''),
+      mtime: f.mtime,
+      summary: sumMatch ? sumMatch[1].trim() : '',
+      actions: actMatch ? actMatch[1].trim() : '',
+    });
+  }
+  return list;
+}
+function readRecentWindowsList(dateStr = localDateStr(), limit = 20) {
+  const p = path.join(WINDOW_HISTORY_DIR, `${dateStr}.log`);
+  if (!fs.existsSync(p)) return [];
+  return fs.readFileSync(p, 'utf8').split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(-limit);
+}
+async function buildProactiveBriefingText(type = 'morning') {
+  const now = new Date();
+  const todayStr = localDateStr(now);
+  const todos = getActiveTodos();
+  const priorities = extractTelosPriorities().slice(0, 3);
+  if (type === 'evening') {
+    const dueOrOverdue = todos.filter(t => t.due && t.due.slice(0, 10) <= todayStr);
+    if (!dueOrOverdue.length) return '';
+    return [
+      `🌆 [자비스 퇴근 전 점검] (${todayStr})`,
+      `아직 완료되지 않은 오늘/기한경과 할 일 ${dueOrOverdue.length}건:`,
+      ...dueOrOverdue.slice(0, 6).map(t => `• ${t.text}`),
+    ].join('\n');
+  }
+  const tmrStr = localDateStr(new Date(now.getTime() + 86400000));
+  const calData = await fetchCalendarEvents(`${todayStr}T00:00:00+09:00`, `${tmrStr}T23:59:59+09:00`);
+  const todayEvents = (calData.events || []).filter(e => e.date === todayStr);
+  const dueOrOverdue = todos.filter(t => t.due && t.due.slice(0, 10) <= todayStr);
+  const lines = [`☀️ [자비스 아침 브리핑] (${todayStr})`];
+  if (todayEvents.length) {
+    lines.push(`\n📅 오늘 일정 (${todayEvents.length}건)`);
+    for (const ev of todayEvents.slice(0, 5)) lines.push(`• ${ev.startTime ? ev.startTime + ' ' : ''}${String(ev.title || '').replace(/^\[자비스\]\s*/, '')}`);
+  } else {
+    lines.push('\n📅 오늘 등록된 구글 캘린더 일정 없음');
+  }
+  if (dueOrOverdue.length) {
+    lines.push(`\n⏰ 오늘 마감/기한 경과 (${dueOrOverdue.length}건)`);
+    for (const t of dueOrOverdue.slice(0, 5)) lines.push(`• ${t.text}`);
+  }
+  if (priorities.length) {
+    lines.push(`\n🎯 핵심 우선순위 (TELOS)`);
+    for (const p of priorities) lines.push(`• ${p.replace(/\*\*/g, '')}`);
+  }
+  lines.push(`\n✅ 전체 미완료 할 일: ${todos.length}건`);
+  return lines.join('\n');
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -346,31 +562,12 @@ const server = http.createServer(async (req, res) => {
           .replace(/\r?\nResume this session with:[\s\S]*$/, '')
           .trim() || r.stderr.trim() || '응답 없음';
       }
-      try {
-        const histFile = path.join(__dirname, 'chat_history.json');
-        const arr = fs.existsSync(histFile) ? JSON.parse(fs.readFileSync(histFile, 'utf8') || '[]') : [];
-        const ts = Date.now();
-        arr.push({ role: 'user', text: message, via: 'text', ts });
-        arr.push({ role: 'ai', text: reply, via: 'text', ts: ts + 1 });
-        fs.writeFileSync(histFile, JSON.stringify(arr.slice(-200), null, 2), 'utf8');
-      } catch {}
+      appendChatHistory({ role: 'user', text: message, via: 'text' });
+      appendChatHistory({ role: 'ai', text: reply, via: 'text' });
       return jsonResponse(res, 200, { ok: r.code === 0, reply, sessionId: nextSessionId });
     }
 
     // API: Persistent Chat History (PC <-> Phone synced KakaoTalk-style history)
-    const CHAT_HISTORY_FILE = path.join(__dirname, 'chat_history.json');
-    const LIVE_USAGE_FILE = path.join(__dirname, 'live_usage.json');
-    const readChatHistory = () => {
-      try { return fs.existsSync(CHAT_HISTORY_FILE) ? JSON.parse(fs.readFileSync(CHAT_HISTORY_FILE, 'utf8') || '[]') : []; } catch { return []; }
-    };
-    const appendChatHistory = (item) => {
-      try {
-        const arr = readChatHistory();
-        arr.push({ role: item.role === 'user' ? 'user' : 'ai', text: String(item.text || ''), via: item.via || 'text', ts: Date.now() });
-        fs.writeFileSync(CHAT_HISTORY_FILE, JSON.stringify(arr.slice(-200), null, 2), 'utf8');
-      } catch {}
-    };
-
     if (pathname === '/api/chat/history' && req.method === 'GET') {
       return jsonResponse(res, 200, { ok: true, messages: readChatHistory() });
     }
@@ -384,11 +581,82 @@ const server = http.createServer(async (req, res) => {
       return jsonResponse(res, 200, { ok: true });
     }
 
-    // API: Unified Jarvis Live Voice (Gemini 2.5 Flash Native Audio + ALL 7 PC Tools!)
+    // API: TELOS Context Compass (read/write)
+    if (pathname === '/api/telos' && req.method === 'GET') {
+      return jsonResponse(res, 200, { ok: true, content: readTelosText() });
+    }
+    if (pathname === '/api/telos' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      const content = String(body.content || '');
+      fs.mkdirSync(path.dirname(OBSIDIAN_TELOS), { recursive: true });
+      fs.writeFileSync(OBSIDIAN_TELOS, content, 'utf8');
+      return jsonResponse(res, 200, { ok: true });
+    }
+
+    // API: Lightweight Window Activity Timeline
+    if (pathname === '/api/activity/windows' && req.method === 'GET') {
+      const dateStr = url.searchParams.get('date') || localDateStr();
+      const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+      let lines = readRecentWindowsList(dateStr, 200);
+      if (q) lines = lines.filter(l => l.toLowerCase().includes(q));
+      return jsonResponse(res, 200, { ok: true, date: dateStr, lines: lines.slice(-60) });
+    }
+
+    // API: LifeOS Pulse Dashboard (0-token unified status)
+    if (pathname === '/api/pulse' && req.method === 'GET') {
+      const now = new Date();
+      const todayStr = localDateStr(now);
+      const tmrStr = localDateStr(new Date(now.getTime() + 86400000));
+      const todos = getActiveTodos().map((it, idx) => ({ idx, ...it }));
+      const overdueCount = todos.filter(t => t.due && t.due.slice(0, 10) < todayStr).length;
+      const todayDueCount = todos.filter(t => t.due && t.due.slice(0, 10) === todayStr).length;
+      const calData = await fetchCalendarEvents(`${todayStr}T00:00:00+09:00`, `${tmrStr}T23:59:59+09:00`);
+      const events = calData.events || [];
+      const todayEvents = events.filter(e => e.date === todayStr);
+      const tomorrowEvents = events.filter(e => e.date === tmrStr);
+      const state = readProactiveState();
+      const claudeSessionCount = listClaudeSessions().filter(s => !s.isFork).length;
+      return jsonResponse(res, 200, {
+        ok: true,
+        todayStr,
+        telosPriorities: extractTelosPriorities(),
+        todos,
+        overdueCount,
+        todayDueCount,
+        todayEvents,
+        tomorrowEvents,
+        recentCalls: readRecentCallsList(72, 5),
+        recentWindows: readRecentWindowsList(todayStr, 10),
+        monthlyLiveMinutes: getMonthlyLiveMinutes(),
+        claudeSessionCount,
+        proactiveEnabled: state.enabled !== false,
+      });
+    }
+
+    // API: Proactive Chief-of-Staff Controls
+    if (pathname === '/api/proactive/toggle' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      const st = readProactiveState();
+      st.enabled = typeof body.enabled === 'boolean' ? body.enabled : !st.enabled;
+      writeProactiveState(st);
+      return jsonResponse(res, 200, { ok: true, enabled: st.enabled });
+    }
+    if (pathname === '/api/proactive/trigger' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      const type = body.type === 'evening' ? 'evening' : 'morning';
+      let msg = await buildProactiveBriefingText(type);
+      if (!msg && type === 'evening') {
+        msg = `🌆 [자비스 퇴근 전 점검] (${localDateStr()})\n오늘 마감 미완료 할 일이 모두 처리되어 깨끗합니다!`;
+      }
+      const sent = await sendTelegramMessage(msg);
+      return jsonResponse(res, 200, { ok: sent, sent, preview: msg });
+    }
+
+    // API: Unified Jarvis Live Voice (Gemini 2.5 Flash Native Audio + ALL 8 PC Tools!)
     if (pathname === '/api/live/usage' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
       const sec = Math.max(0, Number(body.seconds || 0));
-      const ym = new Date().toISOString().slice(0, 7);
+      const ym = localMonthStr();
       let usage = {};
       try { if (fs.existsSync(LIVE_USAGE_FILE)) usage = JSON.parse(fs.readFileSync(LIVE_USAGE_FILE, 'utf8') || '{}'); } catch {}
       usage[ym] = Math.round((usage[ym] || 0) + sec);
@@ -399,20 +667,12 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/live/session-config' && req.method === 'GET') {
       const apiKey = readGeminiKeyFromEnv();
       if (!apiKey) return jsonResponse(res, 500, { ok: false, error: 'GEMINI_API_KEY가 없습니다.' });
-      const ym = new Date().toISOString().slice(0, 7);
-      let usage = {};
-      try { if (fs.existsSync(LIVE_USAGE_FILE)) usage = JSON.parse(fs.readFileSync(LIVE_USAGE_FILE, 'utf8') || '{}'); } catch {}
-      const monthlyMinutes = Number(((usage[ym] || 0) / 60).toFixed(1));
+      const monthlyMinutes = getMonthlyLiveMinutes();
 
-      // Inject compact recent context (last 6 chat turns + today's date + active todos)
+      // Inject compact TELOS + recent context + active todos
+      const telosSnap = readTelosText().slice(0, 1200);
       const recentHist = readChatHistory().slice(-6).map(m => `${m.role === 'user' ? 'YourName' : '자비스'}: ${m.text.slice(0, 180)}`).join('\n');
-      let todoSnap = '';
-      try {
-        const todoPath = OBSIDIAN_TODO;
-        if (fs.existsSync(todoPath)) {
-          todoSnap = fs.readFileSync(todoPath, 'utf8').split(/\r?\n/).filter(l => l.trim().startsWith('- [ ]')).slice(0, 12).join('\n');
-        }
-      } catch {}
+      const todoSnap = getActiveTodos().slice(0, 12).map(t => `- [ ] ${t.text}`).join('\n');
 
       const todayStr = new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
       const systemInstruction = `너는 MyCompany YourName 프로의 개인 AI 비서 '자비스'야.
@@ -422,9 +682,10 @@ const server = http.createServer(async (req, res) => {
 규칙:
 1. 한국어로 자연스럽고 친근한 구어체 존댓말로 대답해.
 2. 전화 통화 중이므로 핵심만 2~3문장(5~10초)으로 아주 간결하게 말해. 길게 나열하지 마.
-3. NAS 도면, 내 PC 도면, 슬랙, 회사 메일, 캘린더 일정, 할 일, 통화 기록을 물어보면 반드시 제공된 도구를 호출해서 실제 데이터를 확인한 뒤 대답해. 절대 지어내지 마.
+3. NAS 도면, 내 PC 도면, 슬랙, 회사 메일, 캘린더 일정, 할 일, 통화 기록, 방금 보던 PC 창/도면을 물어보면 반드시 제공된 도구를 호출해서 실제 데이터를 확인한 뒤 대답해. 절대 지어내지 마.
 4. 도구를 호출하기 직전에는 "잠시만요, 바로 찾아볼게요"처럼 짧게 한마디 하고 호출해.
 5. 복잡한 종합 보고서나 옵시디언 문서 정리가 필요하면 ask_hermes 도구를 호출해.
+${telosSnap ? `\n[나의 핵심 목표·우선순위 (TELOS)]\n${telosSnap}` : ''}
 ${todoSnap ? `\n[현재 미완료 할 일]\n${todoSnap}` : ''}
 ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
 
@@ -497,6 +758,17 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
             }
           },
           {
+            name: 'get_pc_activity',
+            description: '내 PC에서 오늘 또는 특정 날짜/시간대에 열어봤던 프로그램·CAD 도면·웹페이지 활성 창 기록을 조회합니다.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                date: { type: 'STRING', description: '조회할 날짜 YYYY-MM-DD (생략 시 오늘)' },
+                query: { type: 'STRING', description: '시간대(예: 14:) 또는 창/도면 키워드 (선택)' }
+              }
+            }
+          },
+          {
             name: 'ask_hermes',
             description: '복잡한 다단계 종합 조사, 옵시디언 문서 작성/정리 등 고급 추론이 필요할 때 헤르메스(GPT-6)에게 작업을 위임합니다.',
             parameters: {
@@ -528,9 +800,30 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
         if (name === 'search_nas') {
           const q = String(args.query || '').trim();
           const mode = String(args.mode || 'local_path');
-          if (mode === 'local_path' || mode === 'local_text') {
-            const m = mode === 'local_text' ? 'text' : 'path';
-            const r = await runProcess(WHISPER_PY, [path.join(__dirname, 'local_search.py'), '--mode', m, '--query', q, '--limit', '10'], { timeoutMs: 20000 });
+          if (mode === 'local_path') {
+            // Ultra-fast direct Node.js search over D:\JarvisHub\local_index\files.txt (~15ms!)
+            const filesTxt = path.join(__dirname, 'local_index', 'files.txt');
+            if (!fs.existsSync(filesTxt)) return jsonResponse(res, 200, { ok: true, result: '내 PC 도면 색인이 없습니다.' });
+            const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+            const lines = fs.readFileSync(filesTxt, 'utf8').split(/\r?\n/);
+            const hits = [];
+            for (const line of lines) {
+              const parts = line.split('\t');
+              const p = parts[0] || '';
+              const low = p.toLowerCase();
+              if (p && terms.every(t => low.includes(t))) {
+                hits.push(`- ${p}${parts[2] ? ` (${parts[2]})` : ''}`);
+                if (hits.length >= 12) break;
+              }
+            }
+            if (hits.length) {
+              return jsonResponse(res, 200, { ok: true, result: `내 PC 경로 검색 결과 (${hits.length}건):\n${hits.join('\n')}` });
+            }
+            // Fallback to local_text DWG internal text DB automatically if path had 0 hits!
+            const r = await runProcess(WHISPER_PY, [path.join(__dirname, 'local_search.py'), 'text', q], { timeoutMs: 20000 });
+            return jsonResponse(res, 200, { ok: true, result: (r.stdout || r.stderr || '검색 결과 없음').slice(0, 2500) });
+          } else if (mode === 'local_text') {
+            const r = await runProcess(WHISPER_PY, [path.join(__dirname, 'local_search.py'), 'text', q], { timeoutMs: 20000 });
             return jsonResponse(res, 200, { ok: true, result: (r.stdout || r.stderr || '검색 결과 없음').slice(0, 2500) });
           } else {
             const flag = mode === 'nas_text' ? '-Text' : '-Path';
@@ -557,22 +850,13 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
         if (name === 'get_calendar_and_todos') {
           const days = Math.min(30, Math.max(1, Number(args.days || 14)));
           const parts = [];
-          const todoPath = OBSIDIAN_TODO;
-          if (fs.existsSync(todoPath)) {
-            const todos = fs.readFileSync(todoPath, 'utf8').split(/\r?\n/).filter(l => l.trim().startsWith('- [ ]')).slice(0, 15);
-            parts.push(`[미완료 할 일 ${todos.length}건]\n` + (todos.join('\n') || '없음'));
-          }
-          const cfg = readBridgeConfig();
-          if (cfg.appsScriptUrl && cfg.appsScriptToken) {
-            try {
-              const start = new Date().toISOString().slice(0, 10);
-              const end = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
-              const cr = await fetch(`${cfg.appsScriptUrl}?token=${encodeURIComponent(cfg.appsScriptToken)}&action=events&start=${start}&end=${end}`);
-              const cd = await cr.json();
-              if (cd.ok && Array.isArray(cd.events)) {
-                parts.push(`[구글 캘린더 ${cd.events.length}건]\n` + cd.events.slice(0, 15).map(e => `- ${e.date} ${e.title}`).join('\n'));
-              }
-            } catch {}
+          const todos = getActiveTodos().slice(0, 15).map(t => `- [ ] ${t.text}`);
+          parts.push(`[미완료 할 일 ${todos.length}건]\n` + (todos.join('\n') || '없음'));
+          const startIso = `${localDateStr()}T00:00:00+09:00`;
+          const endIso = `${localDateStr(new Date(Date.now() + days * 86400000))}T23:59:59+09:00`;
+          const cd = await fetchCalendarEvents(startIso, endIso);
+          if (cd.ok && Array.isArray(cd.events)) {
+            parts.push(`[구글 캘린더 ${cd.events.length}건]\n` + cd.events.slice(0, 15).map(e => `- ${e.date}${e.startTime ? ' ' + e.startTime : ''} ${e.title}`).join('\n'));
           }
           return jsonResponse(res, 200, { ok: true, result: parts.join('\n\n') || '조회된 일정과 할 일이 없습니다.' });
         }
@@ -580,26 +864,41 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           const text = String(args.text || '').trim();
           const due = String(args.due || '').trim();
           if (!text) return jsonResponse(res, 200, { ok: false, result: '할 일 내용이 비어 있습니다.' });
+          const itemStr = due ? `${text} [기한: ${due}]` : text;
           const r = await fetch(`http://127.0.0.1:${PORT}/api/todos/add`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ items: [{ text, due }] }),
+            body: JSON.stringify({ items: [itemStr] }),
           });
           const d = await r.json();
           return jsonResponse(res, 200, { ok: true, result: d.ok ? `할 일 등록 완료: "${text}"${due ? ` (마감: ${due})` : ''}` : '등록 실패' });
         }
         if (name === 'read_slack') {
           const q = String(args.query || '').trim();
-          const r = await runProcess('node', ['C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\slack_context.mjs', 'search', q], { timeoutMs: 30000 });
+          const slkArgs = q
+            ? ['C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\slack_context.mjs', '--query', q]
+            : ['C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\slack_context.mjs', '--channels'];
+          const r = await runProcess('node', slkArgs, { timeoutMs: 60000 });
           return jsonResponse(res, 200, { ok: true, result: (r.stdout || r.stderr || '슬랙 결과 없음').slice(0, 2500) });
         }
         if (name === 'read_mail') {
           const q = String(args.query || '').trim();
           const pyArgs = q
-            ? ['C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\hiworks_mail.py', 'search', q, '--limit', '5']
-            : ['C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\hiworks_mail.py', 'list', '--limit', '5'];
-          const r = await runProcess(WHISPER_PY, pyArgs, { timeoutMs: 25000 });
+            ? ['-I', 'C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\hiworks_mail.py', '--search', q, '--scan', '80']
+            : ['-I', 'C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\hiworks_mail.py', '--recent', '8'];
+          const r = await runProcess(HERMES_PY, pyArgs, { timeoutMs: 30000 });
           return jsonResponse(res, 200, { ok: true, result: (r.stdout || r.stderr || '메일 결과 없음').slice(0, 2500) });
+        }
+        if (name === 'get_pc_activity') {
+          const dateStr = String(args.date || localDateStr()).trim();
+          const q = String(args.query || '').trim().toLowerCase();
+          let lines = readRecentWindowsList(dateStr, 250);
+          if (q) lines = lines.filter(l => l.toLowerCase().includes(q));
+          const tail = lines.slice(-30);
+          return jsonResponse(res, 200, {
+            ok: true,
+            result: tail.length ? `[${dateStr} PC 활성 창 기록 ${tail.length}건]\n${tail.join('\n')}` : '해당 시간대 기록된 창 내역이 없습니다.',
+          });
         }
         if (name === 'ask_hermes') {
           const q = String(args.question || '').trim();
@@ -675,56 +974,23 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
 
     // API: Google Calendar Events (Read via Apps Script Bridge, cached 60s)
     if (pathname === '/api/calendar/events' && req.method === 'GET') {
-      const cfg = readBridgeConfig();
-      if (!cfg.appsScriptUrl) return jsonResponse(res, 200, { ok: false, events: [], error: 'No Apps Script URL' });
       const start = url.searchParams.get('start') || '';
       const end = url.searchParams.get('end') || '';
-      const cacheKey = `${start}|${end}`;
-      globalThis.__calCache = globalThis.__calCache || new Map();
-      const cached = globalThis.__calCache.get(cacheKey);
-      if (cached && Date.now() - cached.ts < 60000) {
-        return jsonResponse(res, 200, cached.data);
-      }
-      try {
-        const u = new URL(cfg.appsScriptUrl);
-        u.searchParams.set('action', 'calendar_events');
-        u.searchParams.set('token', cfg.appsScriptToken || '');
-        if (start) u.searchParams.set('start', start);
-        if (end) u.searchParams.set('end', end);
-        const gRes = await fetch(u.toString(), { redirect: 'follow' });
-        const data = await gRes.json();
-        if (data.ok) globalThis.__calCache.set(cacheKey, { ts: Date.now(), data });
-        return jsonResponse(res, 200, data);
-      } catch (e) {
-        return jsonResponse(res, 200, { ok: false, events: [], error: String(e.message || e) });
-      }
+      const data = await fetchCalendarEvents(start, end);
+      return jsonResponse(res, 200, data);
     }
 
     // API: Daily Briefing (for JarvisHub Android App notifications & Report tab)
     if (pathname === '/api/briefing/daily' && req.method === 'GET') {
       const now = new Date();
-      const pad = (n) => String(n).padStart(2, '0');
-      const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-      const tmr = new Date(now.getTime() + 86400000);
-      const tmrStr = `${tmr.getFullYear()}-${pad(tmr.getMonth() + 1)}-${pad(tmr.getDate())}`;
+      const todayStr = localDateStr(now);
+      const tmrStr = localDateStr(new Date(now.getTime() + 86400000));
       const todos = getActiveTodos();
       const todayTodos = todos.filter(t => t.due && t.due.startsWith(todayStr));
       const tmrTodos = todos.filter(t => t.due && t.due.startsWith(tmrStr));
 
-      let calEvents = [];
-      const cfg = readBridgeConfig();
-      if (cfg.appsScriptUrl) {
-        try {
-          const u = new URL(cfg.appsScriptUrl);
-          u.searchParams.set('action', 'calendar_events');
-          u.searchParams.set('token', cfg.appsScriptToken || '');
-          u.searchParams.set('start', `${todayStr}T00:00:00+09:00`);
-          u.searchParams.set('end', `${tmrStr}T23:59:59+09:00`);
-          const gRes = await fetch(u.toString(), { redirect: 'follow' });
-          const gData = await gRes.json();
-          if (gData.ok) calEvents = gData.events || [];
-        } catch {}
-      }
+      const calData = await fetchCalendarEvents(`${todayStr}T00:00:00+09:00`, `${tmrStr}T23:59:59+09:00`);
+      const calEvents = calData.events || [];
       const todayCal = calEvents.filter(e => e.date === todayStr);
       const tmrCal = calEvents.filter(e => e.date === tmrStr);
 
@@ -763,57 +1029,6 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
       return jsonResponse(res, 200, { ok: true, content });
     }
 
-function parseDueDate(text) {
-  const m = String(text || '').match(/\[기한:\s*(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?)\]/);
-  return m ? m[1] : '';
-}
-
-function readTodoLines(filePath) {
-  if (!fs.existsSync(filePath)) return [];
-  const items = [];
-  for (const line of fs.readFileSync(filePath, 'utf8').split(/\r?\n/)) {
-    const m = line.match(/^\s*-\s*\[( |x|X)\]\s*(.+)$/);
-    if (m) items.push({ done: m[1].toLowerCase() === 'x', text: m[2].trim(), due: parseDueDate(m[2]) });
-  }
-  return items;
-}
-
-function writeActiveTodos(activeItems) {
-  // Sort: items with due date first (earliest first), then undated items
-  const sorted = [...activeItems].sort((a, b) => {
-    if (a.due && b.due) return a.due.localeCompare(b.due);
-    if (a.due) return -1;
-    if (b.due) return 1;
-    return 0;
-  });
-  const md = '# 진행 중인 할 일 (JarvisHub)\n\n' + sorted.map(it => `- [ ] ${it.text}`).join('\n') + '\n';
-  fs.mkdirSync(path.dirname(GDRIVE_TODO_ACTIVE), { recursive: true });
-  fs.writeFileSync(GDRIVE_TODO_ACTIVE, md, 'utf8');
-  fs.mkdirSync(path.dirname(OBSIDIAN_TODO), { recursive: true });
-  fs.writeFileSync(OBSIDIAN_TODO, md, 'utf8');
-  return sorted;
-}
-
-function appendDoneTodo(text) {
-  const today = new Date().toISOString().slice(0, 10);
-  fs.mkdirSync(path.dirname(GDRIVE_TODO_DONE), { recursive: true });
-  const existing = fs.existsSync(GDRIVE_TODO_DONE) ? fs.readFileSync(GDRIVE_TODO_DONE, 'utf8') : '# 완료한 할 일 (JarvisHub)\n\n';
-  const next = existing.trimEnd() + `\n- [x] ${text} *(완료: ${today})*\n`;
-  fs.writeFileSync(GDRIVE_TODO_DONE, next, 'utf8');
-}
-
-function getActiveTodos() {
-  // Prefer Google Drive as primary source, migrate from Obsidian if Drive file doesn't exist yet
-  if (fs.existsSync(GDRIVE_TODO_ACTIVE)) {
-    return readTodoLines(GDRIVE_TODO_ACTIVE).filter(it => !it.done);
-  }
-  if (fs.existsSync(OBSIDIAN_TODO)) {
-    const active = readTodoLines(OBSIDIAN_TODO).filter(it => !it.done);
-    if (active.length) return writeActiveTodos(active);
-  }
-  return [];
-}
-
     // API: Get active & recent done To-Do list (Google Drive + Obsidian synced)
     if (pathname === '/api/todos' && req.method === 'GET') {
       const active = getActiveTodos().map((it, idx) => ({ idx, ...it }));
@@ -828,13 +1043,14 @@ function getActiveTodos() {
       const source = String(body.source || '').trim();
       if (!items.length) return jsonResponse(res, 400, { error: '추가할 항목이 없습니다.' });
 
-      const today = new Date().toISOString().slice(0, 10);
+      const today = localDateStr();
       const current = getActiveTodos();
       for (const it of items) {
         const text = `${it}${source ? ` *(출처: ${source}, ${today})*` : ` *(${today})*`}`;
         current.push({ done: false, text, due: parseDueDate(text) });
       }
       writeActiveTodos(current);
+      if (globalThis.__calCache) globalThis.__calCache.clear();
 
       // Forward dated items to Google Calendar via Apps Script if configured
       let calendarCount = 0;
@@ -929,6 +1145,7 @@ function getActiveTodos() {
         if (!current.some(x => x.text === text)) {
           current.push({ done: false, text, due: parseDueDate(text) });
           writeActiveTodos(current);
+          if (globalThis.__calCache) globalThis.__calCache.clear();
         }
       }
       return jsonResponse(res, 200, { ok: true });
@@ -1155,7 +1372,7 @@ function getActiveTodos() {
         // Preserve any top metadata header lines before "## 핵심 요약"
         const sumIdx = swapped.search(/^##\s*핵심 요약/m);
         const topMeta = sumIdx > 0 ? swapped.slice(0, sumIdx).trim() + '\n\n' : '';
-        const today = new Date().toISOString().slice(0, 10);
+        const today = localDateStr();
         const rePrompt = `아래는 화자(나 = YourName 프로, 상대방 = "${mdName.replace(/\.md$/, '')}")가 바로잡힌 통화 대화 전문입니다.
 이 대화 전문만 보고 아래 2개 섹션만 깔끔하게 한국어 마크다운으로 다시 작성하세요. 대화 전문은 다시 출력하지 마세요.
 
@@ -1517,7 +1734,7 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
 
 ## 결정사항 및 할 일
 - **오직 나(YourName 프로)가 직접 실행·확인·회신·전달해야 할 구체적 행동(To-Do)만** 동사형으로 적으세요.
-- 각 항목 맨 앞에 \`[${titleRaw}]\` 또는 현장명 태그를 붙이고, 기한이 있으면 오늘(${now.toISOString().slice(0, 10)}) 기준으로 \`[기한: YYYY-MM-DD]\`를 붙이세요.
+- 각 항목 맨 앞에 \`[${titleRaw}]\` 또는 현장명 태그를 붙이고, 기한이 있으면 오늘(${localDateStr(now)}) 기준으로 \`[기한: YYYY-MM-DD]\`를 붙이세요.
 - 내가 할 일이 없으면 단독 줄로 \`- 특이사항 없음\`만 적으세요.
 
 ## 대화 전문
@@ -1605,6 +1822,8 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
       const gJson = await gRes.json();
       const reply = (gJson.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
       if (!gRes.ok || !reply) return jsonResponse(res, 500, { ok: false, error: gJson.error?.message || '이미지 분석 실패' });
+      appendChatHistory({ role: 'user', text: `📷 [${fileName || '첨부'}] ${(userPrompt && userPrompt.trim()) || '내용 분석 요청'}`, via: 'text' });
+      appendChatHistory({ role: 'ai', text: reply, via: 'text' });
       return jsonResponse(res, 200, { ok: true, reply });
     }
 
@@ -1661,11 +1880,13 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
     // API: Upload call recording -> archive audio to Google Drive -> diarize & summarize -> save .md to Google Drive -> delete local temp
     if (pathname === '/api/call/upload' && req.method === 'POST') {
       const buf = await readBody(req, 80 * 1024 * 1024);
-      const rawName = decodeURIComponent(req.headers['x-filename'] || url.searchParams.get('filename') || `call_${Date.now()}.m4a`);
+      const rawName = decodeURIComponent(String(req.headers['x-filename'] || url.searchParams.get('filename') || `call_${Date.now()}.m4a`).replace(/\+/g, ' '));
       const safeBase = rawName.replace(/[\\/:*?"<>|]/g, '_').trim() || `call_${Date.now()}.m4a`;
       const ext = path.extname(safeBase) || '.m4a';
       const stem = path.basename(safeBase, ext);
-      const nowStr = new Date().toISOString().slice(0, 16).replace('T', '_').replace(':', '-');
+      const nowD = new Date();
+      const pad2 = n => String(n).padStart(2, '0');
+      const nowStr = `${localDateStr(nowD)}_${pad2(nowD.getHours())}-${pad2(nowD.getMinutes())}`;
       const finalAudioName = safeBase.includes('202') ? safeBase : `${nowStr}_${safeBase}`;
       const finalMdName = `${path.basename(finalAudioName, ext)}.md`;
 
@@ -1680,76 +1901,41 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
         const gdriveAudioPath = path.join(GDRIVE_CALL_AUDIO_DIR, finalAudioName);
         fs.copyFileSync(tmpAudio, gdriveAudioPath);
 
-        // 2. Try Gemini first if prepaid credits work; otherwise fallback to local large-v3-turbo + Claude refinement
-        let engineLabel = '';
-        let bodyMarkdown = '';
-        let duration = 0;
-
-        try {
-          const gem = await analyzeCallWithGemini(tmpAudio, finalAudioName);
-          engineLabel = `Gemini 오디오 직접 분석 (\`${gem.model}\`)`;
-          bodyMarkdown = gem.markdown;
-        } catch (gemErr) {
-          console.log('[Call] Gemini unavailable, using local large-v3-turbo + Claude:', gemErr.message);
-          const pyRes = await runProcess(WHISPER_PY, [path.join(__dirname, 'analyze_call.py'), tmpAudio], { timeoutMs: 300000 });
-          let analysis;
-          try {
-            analysis = JSON.parse((pyRes.stdout || '').trim());
-          } catch {
-            throw new Error(`로컬 음성 분석 실패: ${pyRes.stderr || pyRes.stdout}`);
-          }
-          if (!analysis.ok) throw new Error(analysis.error || '로컬 음성 분석 실패');
-          duration = analysis.duration || 0;
-
-          const rawLines = (analysis.segments || [])
-            .map(s => `[${s.time}] ${s.speaker}: ${s.text}`)
-            .join('\n');
-
-          engineLabel = `로컬 Whisper large-v3-turbo + 성문 화자분리 + Claude 문맥 교정`;
-          if (rawLines.trim() && fs.existsSync(CLAUDE_EXE)) {
-            const refinePrompt = `아래는 한국어 업무 통화녹음(파일명: "${finalAudioName}", 길이: ${duration}초)을 로컬 Whisper large-v3-turbo + 성문 화자분리로 1차 추출한 초안입니다.
-
-[중요 규칙]
-1. 사용자("나")는 MyCompany 소속 "YourName 프로(프로님)"입니다. 상대방이 "프로님"이라고 부르는 대상이 "나"입니다. 파일명의 이름/회사가 "상대방"입니다.
-2. 1차 성문 화자분리가 일부 뒤바뀌거나 짧은 응답("네", "아니요" 등)의 화자가 어긋난 경우, 대화 흐름과 호칭("프로님" 등)을 근거로 화자를 "나" / "상대방"으로 정확히 교정하세요.
-3. 어떤 대사도 생략하거나 합치지 말고 원문 발화를 빠짐없이 유지하되, 명백한 음성인식 오타(예: 도전→도면, 두 명들이→두 대로 등 문맥상 확실한 오타)만 자연스럽게 교정하세요.
-4. 아래 3개 섹션만 깔끔한 한국어 마크다운으로 출력하세요 (불필요한 인사말 금지):
-
-## 핵심 요약
-- (3~5줄 핵심)
-
-## 결정사항 및 할 일
-- (합의 내용·수량·후속 조치, 없으면 "특이사항 없음")
-
-## 대화 전문
-[MM:SS] 나 또는 상대방: 대사
-
-[1차 초안]
-${rawLines}`;
-            const cRes = await runProcess(CLAUDE_EXE, ['-p'], {
-              cwd: 'D:\\JarvisHub',
-              stdin: refinePrompt,
-              timeoutMs: 180000,
-            });
-            bodyMarkdown = (cRes.stdout || '').trim() || `## 대화 전문\n\n${rawLines}`;
-          } else {
-            bodyMarkdown = `## 대화 전문\n\n${rawLines || '(인식된 대화 내용 없음)'}`;
-          }
-        }
+        // 2. Diarize & summarize via Gemini (with built-in 3-stage fallback in analyze_call_gemini.mjs)
+        const gem = await analyzeCallWithGemini(tmpAudio, finalAudioName);
+        const engineLabel = `Gemini 오디오 직접 분석 (\`${gem.model}\`)`;
+        const bodyMarkdown = gem.markdown;
 
         const mdContent = [
           `# 통화 기록: ${stem}`,
           `- 일시: ${new Date().toLocaleString('ko-KR')}`,
-          duration ? `- 길이: ${duration}초` : null,
           `- 분석 엔진: ${engineLabel}`,
           `- 원본 보관: \`G:\\내 드라이브\\통화기록\\원본\\${finalAudioName}\``,
           '',
           bodyMarkdown,
           '',
-        ].filter(x => x !== null).join('\n');
+        ].join('\n');
 
         const gdriveMdPath = path.join(GDRIVE_CALL_TEXT_DIR, finalMdName);
         fs.writeFileSync(gdriveMdPath, mdContent, 'utf8');
+
+        // 3. Proactive Post-Call Urgent Action Hook (alert via Telegram if due today or tomorrow!)
+        try {
+          const todayStr = localDateStr();
+          const tmrStr = localDateStr(new Date(Date.now() + 86400000));
+          const actSec = (bodyMarkdown.match(/##\s*결정사항 및 할 일\r?\n([\s\S]*?)(?:\r?\n##\s|$)/) || ['', ''])[1];
+          const urgentLines = actSec.split(/\r?\n/)
+            .map(l => l.trim())
+            .filter(l => l.startsWith('- ') && !l.includes('특이사항 없음') && (l.includes(`[기한: ${todayStr}`) || l.includes(`[기한: ${tmrStr}`)));
+          if (urgentLines.length) {
+            const st = readProactiveState();
+            if (st.enabled !== false && !st.notifiedCalls.includes(finalMdName)) {
+              st.notifiedCalls.push(finalMdName);
+              writeProactiveState(st);
+              sendTelegramMessage(`📞 [긴급 할 일 감지] ${finalMdName.replace(/\.md$/, '')}\n${urgentLines.join('\n')}`).catch(() => {});
+            }
+          }
+        } catch {}
 
         return jsonResponse(res, 200, {
           ok: true,
@@ -1782,7 +1968,78 @@ ${rawLines}`;
   }
 });
 
+// Proactive Chief-of-Staff Background Loop (Morning Briefing + Pre-Leave Check + 30-min Mail Watcher)
+let __proactiveBusy = false;
+async function checkHiworksMailAndAlert(st) {
+  const r = await runProcess(HERMES_PY, ['-I', 'C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\hiworks_mail.py', '--recent', '5'], { timeoutMs: 25000 });
+  if (r.code !== 0 || !r.stdout) return;
+  const parsed = [];
+  for (const line of r.stdout.split(/\r?\n/)) {
+    const m = line.match(/^-\s*`#(\d+)`\s*\[([^\]]+)\]\s*\*\*(.+?)\*\*\s*—\s*(.+)$/);
+    if (m) parsed.push({ id: Number(m[1]), date: m[2].trim(), subject: m[3].trim(), from: m[4].trim() });
+  }
+  if (!parsed.length) return;
+  const maxId = Math.max(...parsed.map(x => x.id));
+  if (!st.lastSeenMailId) {
+    // Baseline on first run silently — never spam old emails!
+    st.lastSeenMailId = maxId;
+    writeProactiveState(st);
+    return;
+  }
+  const fresh = parsed.filter(x => x.id > st.lastSeenMailId && !/\(광고\)|\[광고\]|광고|뉴스레터|newsletter|마케팅/i.test(`${x.subject} ${x.from}`));
+  if (fresh.length) {
+    const body = fresh.slice(0, 4).map(m => `• ${m.subject}\n  (${m.from}, ${m.date})`).join('\n');
+    await sendTelegramMessage(`📧 [자비스] 새 회사 메일 도착 (${fresh.length}건)\n${body}`);
+  }
+  if (maxId > st.lastSeenMailId) {
+    st.lastSeenMailId = maxId;
+    writeProactiveState(st);
+  }
+}
+
+async function runProactiveTick() {
+  if (__proactiveBusy) return;
+  __proactiveBusy = true;
+  try {
+    const st = readProactiveState();
+    if (st.enabled === false) return;
+    const now = new Date();
+    const dow = now.getDay(); // 0=Sun, 6=Sat
+    const isWeekday = dow >= 1 && dow <= 5;
+    const todayStr = localDateStr(now);
+    const hm = now.getHours() * 60 + now.getMinutes();
+
+    // 1. Weekday Morning Briefing (08:10 ~ 08:25)
+    if (isWeekday && hm >= 8 * 60 + 10 && hm <= 8 * 60 + 25 && st.morningSentDate !== todayStr) {
+      const msg = await buildProactiveBriefingText('morning');
+      if (msg && await sendTelegramMessage(msg)) {
+        st.morningSentDate = todayStr;
+        writeProactiveState(st);
+      }
+    }
+    // 2. Weekday Pre-Leave Reminder (17:15 ~ 17:30)
+    if (isWeekday && hm >= 17 * 60 + 15 && hm <= 17 * 60 + 30 && st.eveningSentDate !== todayStr) {
+      const msg = await buildProactiveBriefingText('evening');
+      st.eveningSentDate = todayStr;
+      writeProactiveState(st);
+      if (msg) await sendTelegramMessage(msg);
+    }
+    // 3. Hiworks Mail Baseline (always) + New Mail Watcher (weekdays 08:30 ~ 18:30 every 30 min)
+    if (!st.lastSeenMailId || (isWeekday && hm >= 8 * 60 + 30 && hm <= 18 * 60 + 30 && (Date.now() - (st.lastMailCheckAt || 0)) >= 30 * 60 * 1000)) {
+      st.lastMailCheckAt = Date.now();
+      writeProactiveState(st);
+      await checkHiworksMailAndAlert(st);
+    }
+  } catch (e) {
+    logFatal('proactiveTick', e);
+  } finally {
+    __proactiveBusy = false;
+  }
+}
+
 server.listen(PORT, HOST, () => {
   console.log(`JarvisHub running on http://${HOST}:${PORT}`);
   console.log(`Whisper Python: ${WHISPER_PY}`);
+  setTimeout(runProactiveTick, 10000);
+  setInterval(runProactiveTick, 60000);
 });

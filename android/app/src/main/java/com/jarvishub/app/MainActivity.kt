@@ -134,12 +134,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val u = request?.url?.toString() ?: return false
+                if (u.contains("calendar.google.com") || u.endsWith(".apk", ignoreCase = true)) {
+                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } catch (_: Exception) {}
+                    return true
+                }
                 return false
             }
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 syncBridgeConfigFromPc()
             }
+        }
+
+        webView.setDownloadListener { url, _, _, _, _ ->
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
         }
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -156,14 +165,28 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             ): Boolean {
                 this@MainActivity.filePathCallback?.onReceiveValue(null)
                 this@MainActivity.filePathCallback = filePathCallback
+                val accepts = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() } ?: emptyList()
+                val wantsAudio = accepts.any { it.contains("audio", ignoreCase = true) || it.contains(".m4a", ignoreCase = true) }
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "audio/*"
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        val callDirUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ARecordings%2FixiO")
-                        putExtra(DocumentsContract.EXTRA_INITIAL_URI, callDirUri)
+                    if (wantsAudio) {
+                        type = "audio/*"
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val callDirUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ARecordings%2FCall")
+                            putExtra(DocumentsContract.EXTRA_INITIAL_URI, callDirUri)
+                        }
+                    } else {
+                        type = "*/*"
+                        val mimes = accepts.map {
+                            when {
+                                it.equals(".pdf", ignoreCase = true) -> "application/pdf"
+                                it.contains("/") -> it
+                                else -> "*/*"
+                            }
+                        }.filter { it != "*/*" }.distinct().toTypedArray()
+                        if (mimes.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, mimes)
                     }
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
                 }
                 fileChooserLauncher.launch(intent)
                 return true
@@ -356,41 +379,65 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             [00:00] 화자: 대사
         """.trimIndent()
 
+        val safetyArr = org.json.JSONArray()
+            .put(JSONObject().put("category", "HARM_CATEGORY_HARASSMENT").put("threshold", "BLOCK_NONE"))
+            .put(JSONObject().put("category", "HARM_CATEGORY_HATE_SPEECH").put("threshold", "BLOCK_NONE"))
+            .put(JSONObject().put("category", "HARM_CATEGORY_SEXUALLY_EXPLICIT").put("threshold", "BLOCK_NONE"))
+            .put(JSONObject().put("category", "HARM_CATEGORY_DANGEROUS_CONTENT").put("threshold", "BLOCK_NONE"))
+
+        fun invokePhoneGemini(targetModel: String, parts: org.json.JSONArray): Pair<String, String> {
+            val reqJson = JSONObject().apply {
+                put("contents", org.json.JSONArray().put(JSONObject().put("parts", parts)))
+                put("generationConfig", JSONObject().put("temperature", 0.1))
+                put("safetySettings", safetyArr)
+            }
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$targetModel:generateContent?key=${URLEncoder.encode(apiKey, "UTF-8")}")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 20000
+                readTimeout = 180000
+                setRequestProperty("Content-Type", "application/json")
+            }
+            conn.outputStream.use { it.write(reqJson.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "{}"
+            conn.disconnect()
+            if (code !in 200..299) return Pair("", "HTTP $code: $respText")
+            val partsArr = JSONObject(respText).optJSONArray("candidates")?.optJSONObject(0)
+                ?.optJSONObject("content")?.optJSONArray("parts") ?: return Pair("", "empty")
+            val md = StringBuilder()
+            for (i in 0 until partsArr.length()) md.append(partsArr.getJSONObject(i).optString("text", ""))
+            return Pair(md.toString().trim(), "")
+        }
+
         val reqParts = org.json.JSONArray()
         val anchorFile = File(filesDir, "my_voice_anchor.m4a")
-        if (anchorFile.exists() && anchorFile.length() > 1000L) {
+        val hasAnchor = anchorFile.exists() && anchorFile.length() > 1000L
+        if (hasAnchor) {
             val anchorB64 = Base64.encodeToString(anchorFile.readBytes(), Base64.NO_WRAP)
             reqParts.put(JSONObject().put("text", "아래 첫 번째 오디오는 사용자 '나(YourName 프로)'의 실제 목소리 기준 샘플입니다. 음색·톤만 기억하고 이 샘플은 절대 요약·전사하지 마세요."))
             reqParts.put(JSONObject().put("inline_data", JSONObject().put("mime_type", "audio/mp4").put("data", anchorB64)))
             reqParts.put(JSONObject().put("text", "아래 두 번째 오디오가 실제 분석할 통화 녹음입니다. 첫 번째 기준 샘플과 같은 목소리만 '나'로, 다른 목소리는 '상대방'으로 처음부터 끝까지 일관되게 표기하세요."))
         }
-        reqParts.put(JSONObject().put("inline_data", JSONObject().put("mime_type", "audio/mp4").put("data", b64)))
-        reqParts.put(JSONObject().put("text", prompt))
-        val reqJson = JSONObject().apply {
-            put("contents", org.json.JSONArray().put(JSONObject().put("parts", reqParts)))
-            put("generationConfig", JSONObject().put("temperature", 0.1))
-        }
+        val audioPart = JSONObject().put("inline_data", JSONObject().put("mime_type", "audio/mp4").put("data", b64))
+        val promptPart = JSONObject().put("text", prompt)
+        reqParts.put(audioPart)
+        reqParts.put(promptPart)
 
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${URLEncoder.encode(apiKey, "UTF-8")}")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 20000
-            readTimeout = 180000
-            setRequestProperty("Content-Type", "application/json")
+        var (markdown, lastErr) = invokePhoneGemini("gemini-3.8-flash", reqParts)
+        if (markdown.isBlank() && hasAnchor) {
+            val singleParts = org.json.JSONArray().put(audioPart).put(promptPart)
+            val r2 = invokePhoneGemini("gemini-3.8-flash", singleParts)
+            markdown = r2.first; if (r2.second.isNotBlank()) lastErr = r2.second
         }
-        conn.outputStream.use { it.write(reqJson.toString().toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "{}"
-        conn.disconnect()
-        if (code !in 200..299) throw RuntimeException("폰 직접 Gemini 오류 ($code): $respText")
-
-        val gJson = JSONObject(respText)
-        val partsArr = gJson.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-        val md = StringBuilder()
-        for (i in 0 until partsArr.length()) md.append(partsArr.getJSONObject(i).optString("text", ""))
-        val markdown = md.toString().trim()
+        if (markdown.isBlank()) {
+            val singleParts = org.json.JSONArray().put(audioPart).put(promptPart)
+            val r3 = invokePhoneGemini("gemini-3.5-flash-lite", singleParts)
+            markdown = r3.first; if (r3.second.isNotBlank()) lastErr = r3.second
+        }
+        if (markdown.isBlank()) throw RuntimeException("폰 직접 Gemini 오류: $lastErr")
 
         // Archive to Google Drive via Apps Script asynchronously in background so UI displays immediately!
         val scriptUrl = prefs.getString("appsScriptUrl", "") ?: ""
@@ -436,6 +483,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         super.onNewIntent(intent)
         if (intent.action == "com.jarvishub.app.ACTION_LATEST_CALL") {
             webView.loadUrl("${HUB_URL}?action=latest_call")
+        } else if (intent.action == "com.jarvishub.app.ACTION_OPEN_BRIEFING") {
+            webView.loadUrl("${HUB_URL}?tab=tools")
         } else if (intent.action == Intent.ACTION_SEND) {
             handleShareIntent(intent)
         }
@@ -553,6 +602,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     inner class AndroidBridge {
         @JavascriptInterface
         fun isNativeApp(): Boolean = true
+
+        @JavascriptInterface
+        fun getAppVersion(): String = "2.0.0"
 
         @JavascriptInterface
         fun getProximityEnabled(): Boolean = proximityEnabled
