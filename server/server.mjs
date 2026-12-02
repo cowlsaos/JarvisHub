@@ -28,12 +28,13 @@ const SESSIONS_DIR = path.join(HOME, '.claude', 'sessions');
 const PROJECTS_DIR = path.join(HOME, '.claude', 'projects');
 const NAS_DIR = 'D:\\\\NAS_Search_Tools';
 const OBSIDIAN_INDEX = 'D:\\\\Obsidian\\\\second-brain\\wiki\\index.md';
-const OBSIDIAN_TODO = 'D:\\\\Obsidian\\\\second-brain\\wiki\\todo.md';
-const OBSIDIAN_TELOS = 'D:\\\\Obsidian\\\\second-brain\\wiki\\TELOS.md';
+const OBSIDIAN_TODO = path.join(__dirname, 'todo.md');
+const OBSIDIAN_TELOS = path.join(__dirname, 'TELOS.md');
 const GDRIVE_CALL_AUDIO_DIR = 'G:\\내 드라이브\\통화기록\\원본';
 const GDRIVE_CALL_TEXT_DIR = 'G:\\내 드라이브\\통화기록\\텍스트';
 const GDRIVE_TODO_ACTIVE = 'G:\\내 드라이브\\통화기록\\할일목록.md';
 const GDRIVE_TODO_DONE = 'G:\\내 드라이브\\통화기록\\완료한일.md';
+const GDRIVE_TELOS = 'G:\\내 드라이브\\통화기록\\TELOS.md';
 const WINDOW_HISTORY_DIR = path.join(__dirname, 'window_history');
 const PROACTIVE_STATE_FILE = path.join(__dirname, 'proactive_state.json');
 const CHAT_HISTORY_FILE = path.join(__dirname, 'chat_history.json');
@@ -128,7 +129,11 @@ function readGeminiKeyFromEnv() {
   return readEnvMap().GEMINI_API_KEY || '';
 }
 function readTelosText() {
-  try { return fs.existsSync(OBSIDIAN_TELOS) ? fs.readFileSync(OBSIDIAN_TELOS, 'utf8').trim() : ''; } catch { return ''; }
+  try {
+    if (fs.existsSync(OBSIDIAN_TELOS)) return fs.readFileSync(OBSIDIAN_TELOS, 'utf8').trim();
+    if (fs.existsSync(GDRIVE_TELOS)) return fs.readFileSync(GDRIVE_TELOS, 'utf8').trim();
+  } catch {}
+  return '';
 }
 function readChatHistory() {
   try { return fs.existsSync(CHAT_HISTORY_FILE) ? JSON.parse(fs.readFileSync(CHAT_HISTORY_FILE, 'utf8') || '[]') : []; } catch { return []; }
@@ -756,6 +761,10 @@ const server = http.createServer(async (req, res) => {
       const content = String(body.content || '');
       fs.mkdirSync(path.dirname(OBSIDIAN_TELOS), { recursive: true });
       fs.writeFileSync(OBSIDIAN_TELOS, content, 'utf8');
+      try {
+        fs.mkdirSync(path.dirname(GDRIVE_TELOS), { recursive: true });
+        fs.writeFileSync(GDRIVE_TELOS, content, 'utf8');
+      } catch {}
       return jsonResponse(res, 200, { ok: true });
     }
 
@@ -906,7 +915,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           },
           {
             name: 'get_calendar_and_todos',
-            description: '구글 캘린더 일정과 옵시디언 미완료 할 일 목록을 조회합니다.',
+            description: '구글 캘린더 일정과 미완료 할 일 목록을 조회합니다.',
             parameters: {
               type: 'OBJECT',
               properties: {
@@ -916,7 +925,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           },
           {
             name: 'add_todo',
-            description: '새로운 할 일을 옵시디언 체크리스트와 구글 캘린더에 등록합니다.',
+            description: '새로운 할 일을 할 일 체크리스트와 구글 캘린더에 등록합니다.',
             parameters: {
               type: 'OBJECT',
               properties: {
