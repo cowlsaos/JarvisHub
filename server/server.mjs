@@ -19,17 +19,17 @@ const HERMES_PY = path.join(LOCAL_APPDATA, 'hermes', 'tools', 'python-3.14.9+202
 const CLAUDE_EXE = path.join(HOME, '.local', 'bin', 'claude.exe');
 const SESSIONS_DIR = path.join(HOME, '.claude', 'sessions');
 const PROJECTS_DIR = path.join(HOME, '.claude', 'projects');
-const NAS_DIR = 'D:\\NAS-Search-Kit';
-const OBSIDIAN_INDEX = 'D:\\Obsidian\\second-brain\\wiki\\index.md';
-const OBSIDIAN_TODO = 'D:\\Obsidian\\second-brain\\wiki\\todo.md';
-const GDRIVE_CALL_AUDIO_DIR = 'G:\\My Drive\\CallArchive\\원본';
-const GDRIVE_CALL_TEXT_DIR = 'G:\\My Drive\\CallArchive\\텍스트';
-const GDRIVE_TODO_ACTIVE = 'G:\\My Drive\\CallArchive\\할일목록.md';
-const GDRIVE_TODO_DONE = 'G:\\My Drive\\CallArchive\\완료한일.md';
+const NAS_DIR = 'D:\\\\NAS_Search_Tools';
+const OBSIDIAN_INDEX = 'D:\\\\Obsidian\\\\second-brain\\wiki\\index.md';
+const OBSIDIAN_TODO = 'D:\\\\Obsidian\\\\second-brain\\wiki\\todo.md';
+const GDRIVE_CALL_AUDIO_DIR = 'G:\\내 드라이브\\통화기록\\원본';
+const GDRIVE_CALL_TEXT_DIR = 'G:\\내 드라이브\\통화기록\\텍스트';
+const GDRIVE_TODO_ACTIVE = 'G:\\내 드라이브\\통화기록\\할일목록.md';
+const GDRIVE_TODO_DONE = 'G:\\내 드라이브\\통화기록\\완료한일.md';
 const MY_VOICE_NPY = 'D:\\JarvisHub\\models\\my_voice.npy';
 const CONFIG_JSON = path.join(__dirname, 'jarvis_config.json');
 const GLOSSARY_JSON = path.join(__dirname, 'custom_glossary.json');
-const GDRIVE_GLOSSARY_JSON = 'G:\\My Drive\\CallArchive\\용어사전.json';
+const GDRIVE_GLOSSARY_JSON = 'G:\\내 드라이브\\통화기록\\용어사전.json';
 function readBridgeConfig() {
   try { return JSON.parse(fs.readFileSync(CONFIG_JSON, 'utf8')); } catch { return {}; }
 }
@@ -253,7 +253,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         geminiApiKey: readGeminiKeyFromEnv(),
         appsScriptUrl: cfg.appsScriptUrl || '',
-        appsScriptToken: cfg.appsScriptToken || 'CHANGE_ME_SECRET_TOKEN',
+        appsScriptToken: cfg.appsScriptToken || 'jarvis-jarvishub',
         glossary: readGlossary(),
       });
     }
@@ -346,7 +346,271 @@ const server = http.createServer(async (req, res) => {
           .replace(/\r?\nResume this session with:[\s\S]*$/, '')
           .trim() || r.stderr.trim() || '응답 없음';
       }
+      try {
+        const histFile = path.join(__dirname, 'chat_history.json');
+        const arr = fs.existsSync(histFile) ? JSON.parse(fs.readFileSync(histFile, 'utf8') || '[]') : [];
+        const ts = Date.now();
+        arr.push({ role: 'user', text: message, via: 'text', ts });
+        arr.push({ role: 'ai', text: reply, via: 'text', ts: ts + 1 });
+        fs.writeFileSync(histFile, JSON.stringify(arr.slice(-200), null, 2), 'utf8');
+      } catch {}
       return jsonResponse(res, 200, { ok: r.code === 0, reply, sessionId: nextSessionId });
+    }
+
+    // API: Persistent Chat History (PC <-> Phone synced KakaoTalk-style history)
+    const CHAT_HISTORY_FILE = path.join(__dirname, 'chat_history.json');
+    const LIVE_USAGE_FILE = path.join(__dirname, 'live_usage.json');
+    const readChatHistory = () => {
+      try { return fs.existsSync(CHAT_HISTORY_FILE) ? JSON.parse(fs.readFileSync(CHAT_HISTORY_FILE, 'utf8') || '[]') : []; } catch { return []; }
+    };
+    const appendChatHistory = (item) => {
+      try {
+        const arr = readChatHistory();
+        arr.push({ role: item.role === 'user' ? 'user' : 'ai', text: String(item.text || ''), via: item.via || 'text', ts: Date.now() });
+        fs.writeFileSync(CHAT_HISTORY_FILE, JSON.stringify(arr.slice(-200), null, 2), 'utf8');
+      } catch {}
+    };
+
+    if (pathname === '/api/chat/history' && req.method === 'GET') {
+      return jsonResponse(res, 200, { ok: true, messages: readChatHistory() });
+    }
+    if (pathname === '/api/chat/history/append' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      if (body.text) appendChatHistory(body);
+      return jsonResponse(res, 200, { ok: true });
+    }
+    if (pathname === '/api/chat/history/clear' && req.method === 'POST') {
+      try { fs.writeFileSync(CHAT_HISTORY_FILE, '[]', 'utf8'); } catch {}
+      return jsonResponse(res, 200, { ok: true });
+    }
+
+    // API: Unified Jarvis Live Voice (Gemini 2.5 Flash Native Audio + ALL 7 PC Tools!)
+    if (pathname === '/api/live/usage' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      const sec = Math.max(0, Number(body.seconds || 0));
+      const ym = new Date().toISOString().slice(0, 7);
+      let usage = {};
+      try { if (fs.existsSync(LIVE_USAGE_FILE)) usage = JSON.parse(fs.readFileSync(LIVE_USAGE_FILE, 'utf8') || '{}'); } catch {}
+      usage[ym] = Math.round((usage[ym] || 0) + sec);
+      fs.writeFileSync(LIVE_USAGE_FILE, JSON.stringify(usage, null, 2), 'utf8');
+      return jsonResponse(res, 200, { ok: true, month: ym, monthlyMinutes: Number((usage[ym] / 60).toFixed(1)) });
+    }
+
+    if (pathname === '/api/live/session-config' && req.method === 'GET') {
+      const apiKey = readGeminiKeyFromEnv();
+      if (!apiKey) return jsonResponse(res, 500, { ok: false, error: 'GEMINI_API_KEY가 없습니다.' });
+      const ym = new Date().toISOString().slice(0, 7);
+      let usage = {};
+      try { if (fs.existsSync(LIVE_USAGE_FILE)) usage = JSON.parse(fs.readFileSync(LIVE_USAGE_FILE, 'utf8') || '{}'); } catch {}
+      const monthlyMinutes = Number(((usage[ym] || 0) / 60).toFixed(1));
+
+      // Inject compact recent context (last 6 chat turns + today's date + active todos)
+      const recentHist = readChatHistory().slice(-6).map(m => `${m.role === 'user' ? 'YourName' : '자비스'}: ${m.text.slice(0, 180)}`).join('\n');
+      let todoSnap = '';
+      try {
+        const todoPath = OBSIDIAN_TODO;
+        if (fs.existsSync(todoPath)) {
+          todoSnap = fs.readFileSync(todoPath, 'utf8').split(/\r?\n/).filter(l => l.trim().startsWith('- [ ]')).slice(0, 12).join('\n');
+        }
+      } catch {}
+
+      const todayStr = new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+      const systemInstruction = `너는 MyCompany YourName 프로의 개인 AI 비서 '자비스'야.
+호칭은 반드시 "프로님" 또는 "사용자님"으로 불러. (차장님·팀장님 금지)
+오늘은 ${todayStr}이다.
+지금은 YourName 프로와 실시간 음성 전화 통화 중이다.
+규칙:
+1. 한국어로 자연스럽고 친근한 구어체 존댓말로 대답해.
+2. 전화 통화 중이므로 핵심만 2~3문장(5~10초)으로 아주 간결하게 말해. 길게 나열하지 마.
+3. NAS 도면, 내 PC 도면, 슬랙, 회사 메일, 캘린더 일정, 할 일, 통화 기록을 물어보면 반드시 제공된 도구를 호출해서 실제 데이터를 확인한 뒤 대답해. 절대 지어내지 마.
+4. 도구를 호출하기 직전에는 "잠시만요, 바로 찾아볼게요"처럼 짧게 한마디 하고 호출해.
+5. 복잡한 종합 보고서나 옵시디언 문서 정리가 필요하면 ask_hermes 도구를 호출해.
+${todoSnap ? `\n[현재 미완료 할 일]\n${todoSnap}` : ''}
+${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
+
+      const tools = [{
+        functionDeclarations: [
+          {
+            name: 'search_nas',
+            description: '회사 설계 NAS(Z:) 또는 내 PC 바탕화면 도면(경로/DWG 글자DB)을 검색합니다.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                query: { type: 'STRING', description: '검색할 현장명, 도면번호, 품목 키워드 (예: 부천, 쿠팡, 휠소터)' },
+                mode: { type: 'STRING', description: '검색 대상: local_text(내PC 도면 글자DB), local_path(내PC 파일경로), nas_path(NAS 경로), nas_text(NAS 글자DB). 기본값 local_path' }
+              },
+              required: ['query']
+            }
+          },
+          {
+            name: 'search_calls',
+            description: '분석된 전화 통화 기록 본문과 최근 통화 목록에서 특정 사람 이름이나 키워드를 검색합니다.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                query: { type: 'STRING', description: '검색할 사람 이름이나 대화 키워드 (예: 홍길동, 김철수, 말발굽)' }
+              },
+              required: ['query']
+            }
+          },
+          {
+            name: 'get_calendar_and_todos',
+            description: '구글 캘린더 일정과 옵시디언 미완료 할 일 목록을 조회합니다.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                days: { type: 'INTEGER', description: '오늘부터 며칠치 일정을 볼지 (기본 14)' }
+              }
+            }
+          },
+          {
+            name: 'add_todo',
+            description: '새로운 할 일을 옵시디언 체크리스트와 구글 캘린더에 등록합니다.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                text: { type: 'STRING', description: '할 일 내용' },
+                due: { type: 'STRING', description: '마감 날짜 YYYY-MM-DD 형식 (선택)' }
+              },
+              required: ['text']
+            }
+          },
+          {
+            name: 'read_slack',
+            description: '회사 슬랙(your-workspace)의 채널 목록이나 최근 메시지, 검색 결과를 읽기 전용으로 조회합니다.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                query: { type: 'STRING', description: '슬랙에서 검색할 키워드 또는 현장명' }
+              },
+              required: ['query']
+            }
+          },
+          {
+            name: 'read_mail',
+            description: '하이웍스 회사 메일(your-work@company.com)의 최근 메일이나 특정 키워드 메일을 읽기 전용으로 조회합니다.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                query: { type: 'STRING', description: '검색 키워드 (비우면 최근 메일 5건 조회)' }
+              }
+            }
+          },
+          {
+            name: 'ask_hermes',
+            description: '복잡한 다단계 종합 조사, 옵시디언 문서 작성/정리 등 고급 추론이 필요할 때 헤르메스(GPT-6)에게 작업을 위임합니다.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                question: { type: 'STRING', description: '헤르메스에게 시킬 상세 요청' }
+              },
+              required: ['question']
+            }
+          }
+        ]
+      }];
+
+      return jsonResponse(res, 200, {
+        ok: true,
+        wsUrl: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${apiKey}`,
+        model: 'models/gemini-2.5-flash-native-audio-latest',
+        monthlyMinutes,
+        systemInstruction,
+        tools,
+      });
+    }
+
+    if (pathname === '/api/live/tool' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      const name = String(body.name || '');
+      const args = body.args || {};
+      try {
+        if (name === 'search_nas') {
+          const q = String(args.query || '').trim();
+          const mode = String(args.mode || 'local_path');
+          if (mode === 'local_path' || mode === 'local_text') {
+            const m = mode === 'local_text' ? 'text' : 'path';
+            const r = await runProcess(WHISPER_PY, [path.join(__dirname, 'local_search.py'), '--mode', m, '--query', q, '--limit', '10'], { timeoutMs: 20000 });
+            return jsonResponse(res, 200, { ok: true, result: (r.stdout || r.stderr || '검색 결과 없음').slice(0, 2500) });
+          } else {
+            const flag = mode === 'nas_text' ? '-Text' : '-Path';
+            const r = await runProcess('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'D:\\\\NAS_Search_Tools\\nas_search.ps1', flag, q], { timeoutMs: 25000 });
+            return jsonResponse(res, 200, { ok: true, result: (r.stdout || r.stderr || 'NAS 검색 결과 없음').slice(0, 2500) });
+          }
+        }
+        if (name === 'search_calls') {
+          const q = String(args.query || '').trim().toLowerCase();
+          const hits = [];
+          if (fs.existsSync(GDRIVE_CALL_TEXT_DIR)) {
+            const files = fs.readdirSync(GDRIVE_CALL_TEXT_DIR).filter(f => f.endsWith('.md')).sort().reverse();
+            for (const f of files) {
+              const content = fs.readFileSync(path.join(GDRIVE_CALL_TEXT_DIR, f), 'utf8');
+              if (!q || f.toLowerCase().includes(q) || content.toLowerCase().includes(q)) {
+                const summary = (content.match(/##\s*핵심\s*요약[\s\S]*?(?=\n##|$)/) || [''])[0].slice(0, 350);
+                hits.push(`[${f.replace(/\.md$/, '')}]\n${summary || content.slice(0, 250)}`);
+                if (hits.length >= 4) break;
+              }
+            }
+          }
+          return jsonResponse(res, 200, { ok: true, result: hits.length ? hits.join('\n\n') : `'${q}' 관련 통화 기록을 찾지 못했습니다.` });
+        }
+        if (name === 'get_calendar_and_todos') {
+          const days = Math.min(30, Math.max(1, Number(args.days || 14)));
+          const parts = [];
+          const todoPath = OBSIDIAN_TODO;
+          if (fs.existsSync(todoPath)) {
+            const todos = fs.readFileSync(todoPath, 'utf8').split(/\r?\n/).filter(l => l.trim().startsWith('- [ ]')).slice(0, 15);
+            parts.push(`[미완료 할 일 ${todos.length}건]\n` + (todos.join('\n') || '없음'));
+          }
+          const cfg = readBridgeConfig();
+          if (cfg.appsScriptUrl && cfg.appsScriptToken) {
+            try {
+              const start = new Date().toISOString().slice(0, 10);
+              const end = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+              const cr = await fetch(`${cfg.appsScriptUrl}?token=${encodeURIComponent(cfg.appsScriptToken)}&action=events&start=${start}&end=${end}`);
+              const cd = await cr.json();
+              if (cd.ok && Array.isArray(cd.events)) {
+                parts.push(`[구글 캘린더 ${cd.events.length}건]\n` + cd.events.slice(0, 15).map(e => `- ${e.date} ${e.title}`).join('\n'));
+              }
+            } catch {}
+          }
+          return jsonResponse(res, 200, { ok: true, result: parts.join('\n\n') || '조회된 일정과 할 일이 없습니다.' });
+        }
+        if (name === 'add_todo') {
+          const text = String(args.text || '').trim();
+          const due = String(args.due || '').trim();
+          if (!text) return jsonResponse(res, 200, { ok: false, result: '할 일 내용이 비어 있습니다.' });
+          const r = await fetch(`http://127.0.0.1:${PORT}/api/todos/add`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items: [{ text, due }] }),
+          });
+          const d = await r.json();
+          return jsonResponse(res, 200, { ok: true, result: d.ok ? `할 일 등록 완료: "${text}"${due ? ` (마감: ${due})` : ''}` : '등록 실패' });
+        }
+        if (name === 'read_slack') {
+          const q = String(args.query || '').trim();
+          const r = await runProcess('node', ['C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\slack_context.mjs', 'search', q], { timeoutMs: 30000 });
+          return jsonResponse(res, 200, { ok: true, result: (r.stdout || r.stderr || '슬랙 결과 없음').slice(0, 2500) });
+        }
+        if (name === 'read_mail') {
+          const q = String(args.query || '').trim();
+          const pyArgs = q
+            ? ['C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\hiworks_mail.py', 'search', q, '--limit', '5']
+            : ['C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\hiworks_mail.py', 'list', '--limit', '5'];
+          const r = await runProcess(WHISPER_PY, pyArgs, { timeoutMs: 25000 });
+          return jsonResponse(res, 200, { ok: true, result: (r.stdout || r.stderr || '메일 결과 없음').slice(0, 2500) });
+        }
+        if (name === 'ask_hermes') {
+          const q = String(args.question || '').trim();
+          const r = await runProcess(HERMES_EXE, ['chat', '-q', q], { cwd: 'D:\\', timeoutMs: 120000 });
+          const clean = (r.stdout || '').replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').slice(-2000);
+          return jsonResponse(res, 200, { ok: true, result: clean || '헤르메스 응답 없음' });
+        }
+        return jsonResponse(res, 200, { ok: false, result: `알 수 없는 도구: ${name}` });
+      } catch (e) {
+        return jsonResponse(res, 200, { ok: false, result: `도구 실행 오류: ${e.message}` });
+      }
     }
 
     // API: Voice transcription via Gemini 3.8 Flash (fast, domain-aware Korean STT) with local fallback
@@ -359,7 +623,7 @@ const server = http.createServer(async (req, res) => {
           const gEntries = Object.entries(readGlossary()).slice(0, 60).map(([w, r]) => `${w}→${r}`).join(', ');
           const gHint = gEntries ? `\n자주 틀리는 단어 교정(오인식→정확표기): ${gEntries}` : '';
           const sttPrompt = `이 한국어 음성을 정확하게 텍스트로 받아쓰세요. 군더더기 설명이나 따옴표 없이 받아쓴 문장만 출력하세요.
-자주 나오는 용어: 스큐컨베이어, 컨베이어, 710폭, 도면, 가이드, 프레임, BOM, NAS, 옵시디언, 클로드, 제미나이, 헤르메스, 자비스, 쿠팡, 체크리스트.${gHint}`;
+자주 나오는 용어: MyCompany, 보우캐드, 보우레이아웃스튜디오, 스큐컨베이어, 컨베이어, 710폭, 도면, 가이드, 프레임, BOM, NAS, 옵시디언, 클로드, 제미나이, 헤르메스, 자비스, 쿠팡, 체크리스트.${gHint}`;
           const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -586,7 +850,7 @@ function getActiveTodos() {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                token: cfg.appsScriptToken || 'CHANGE_ME_SECRET_TOKEN',
+                token: cfg.appsScriptToken || 'jarvis-jarvishub',
                 action: 'add_todos',
                 source,
                 items: calItems,
@@ -602,7 +866,32 @@ function getActiveTodos() {
       return jsonResponse(res, 200, { ok: true, added: items.length, calendarCount, path: GDRIVE_TODO_ACTIVE });
     }
 
-    // API: Complete a To-Do item (remove from active Google Drive & Obsidian list -> move to 완료한일.md)
+    const deleteGCalTodoEvent = async (rawText, dueStr) => {
+      try {
+        const cfg = readBridgeConfig();
+        const dateOnly = String(dueStr || parseDueDate(rawText) || '').slice(0, 10);
+        if (!cfg.appsScriptUrl || !dateOnly) return;
+        const cleanTitle = String(rawText || '')
+          .replace(/\[기한:[^\]]+\]/g, '')
+          .replace(/\*\([^)]+\)\*/g, '')
+          .trim();
+        if (!cleanTitle) return;
+        await fetch(cfg.appsScriptUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token: cfg.appsScriptToken || 'jarvis-jarvishub',
+            action: 'delete_todo_event',
+            title: cleanTitle,
+            date: dateOnly,
+          }),
+          redirect: 'follow',
+        });
+        if (globalThis.__calCache) globalThis.__calCache.clear();
+      } catch {}
+    };
+
+    // API: Complete a To-Do item (remove from active Google Drive & Obsidian list -> move to 완료한일.md + delete from Google Calendar)
     if (pathname === '/api/todos/complete' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)).toString('utf8'));
       const idx = Number(body.idx);
@@ -611,6 +900,7 @@ function getActiveTodos() {
         const [removed] = current.splice(idx, 1);
         writeActiveTodos(current);
         appendDoneTodo(removed.text);
+        await deleteGCalTodoEvent(removed.text, removed.due);
       }
       return jsonResponse(res, 200, { ok: true });
     }
@@ -659,13 +949,15 @@ function getActiveTodos() {
           }
           kept.reverse();
           fs.writeFileSync(GDRIVE_TODO_DONE, kept.join('\n'), 'utf8');
+          await deleteGCalTodoEvent(rawText, parseDueDate(rawText));
         }
       } else {
         const idx = Number(body.idx);
         const current = getActiveTodos();
         if (idx >= 0 && idx < current.length) {
-          current.splice(idx, 1);
+          const [removed] = current.splice(idx, 1);
           writeActiveTodos(current);
+          await deleteGCalTodoEvent(removed.text, removed.due);
         }
       }
       return jsonResponse(res, 200, { ok: true });
@@ -724,49 +1016,6 @@ function getActiveTodos() {
       ].join('\n');
 
       return jsonResponse(res, 200, { ok: true, markdown: md, openTodosCount: openTodos.length });
-    }
-
-    // API: Auto-enroll user's voice by finding the common speaker across multiple call files
-    if (pathname === '/api/call/auto-enroll-chunk' && req.method === 'POST') {
-      const batchId = (url.searchParams.get('batch') || '').replace(/[^a-zA-Z0-9_-]/g, '');
-      const idx = (url.searchParams.get('idx') || '0').replace(/[^0-9]/g, '');
-      if (!batchId) return jsonResponse(res, 400, { error: 'batch required' });
-      const batchDir = path.join(os.tmpdir(), `jarvis_batch_${batchId}`);
-      fs.mkdirSync(batchDir, { recursive: true });
-      const buf = await readBody(req, 50 * 1024 * 1024);
-      const rawName = decodeURIComponent(url.searchParams.get('filename') || `c_${idx}.m4a`);
-      const ext = path.extname(rawName) || '.m4a';
-      fs.writeFileSync(path.join(batchDir, `call_${idx}${ext}`), buf);
-      return jsonResponse(res, 200, { ok: true });
-    }
-
-    if (pathname === '/api/call/auto-enroll-run' && req.method === 'POST') {
-      const body = JSON.parse((await readBody(req)).toString('utf8'));
-      const batchId = String(body.batch || '').replace(/[^a-zA-Z0-9_-]/g, '');
-      const batchDir = path.join(os.tmpdir(), `jarvis_batch_${batchId}`);
-      if (!batchId || !fs.existsSync(batchDir)) return jsonResponse(res, 400, { error: '업로드된 파일이 없습니다.' });
-      const files = fs.readdirSync(batchDir).map(f => path.join(batchDir, f));
-      try {
-        const r = await runProcess(WHISPER_PY, [path.join(__dirname, 'auto_enroll_calls.py'), ...files], { timeoutMs: 240000 });
-        const parsed = JSON.parse((r.stdout || '{}').trim() || '{}');
-        return jsonResponse(res, 200, { ok: Boolean(parsed.ok), ...parsed, err: r.stderr });
-      } finally {
-        try { fs.rmSync(batchDir, { recursive: true, force: true }); } catch {}
-      }
-    }
-
-    // API: Enroll user's voice (10s sample) for [나] vs [상대방] identification
-    if (pathname === '/api/call/enroll-voice' && req.method === 'POST') {
-      const buf = await readBody(req, 20 * 1024 * 1024);
-      const tmpFile = path.join(os.tmpdir(), `jarvis_enroll_${Date.now()}.webm`);
-      fs.writeFileSync(tmpFile, buf);
-      try {
-        const r = await runProcess(WHISPER_PY, [path.join(__dirname, 'enroll_voice.py'), tmpFile], { timeoutMs: 60000 });
-        const parsed = JSON.parse((r.stdout || '{}').trim() || '{}');
-        return jsonResponse(res, 200, { ok: Boolean(parsed.ok), ...parsed, err: r.stderr });
-      } finally {
-        try { fs.unlinkSync(tmpFile); } catch {}
-      }
     }
 
     // API: Sync phone call list from Android app so PC sees the same 300-call timeline
@@ -907,7 +1156,7 @@ function getActiveTodos() {
         const sumIdx = swapped.search(/^##\s*핵심 요약/m);
         const topMeta = sumIdx > 0 ? swapped.slice(0, sumIdx).trim() + '\n\n' : '';
         const today = new Date().toISOString().slice(0, 10);
-        const rePrompt = `아래는 화자(나 = 나(사용자), 상대방 = "${mdName.replace(/\.md$/, '')}")가 바로잡힌 통화 대화 전문입니다.
+        const rePrompt = `아래는 화자(나 = YourName 프로, 상대방 = "${mdName.replace(/\.md$/, '')}")가 바로잡힌 통화 대화 전문입니다.
 이 대화 전문만 보고 아래 2개 섹션만 깔끔하게 한국어 마크다운으로 다시 작성하세요. 대화 전문은 다시 출력하지 마세요.
 
 ## 핵심 요약
@@ -915,7 +1164,7 @@ function getActiveTodos() {
 - (누가 질문/요청했고 누가 답변/진행하기로 했는지 화자를 정확히 반영해 3~4줄 요약)
 
 ## 결정사항 및 할 일
-- **오직 나(나(사용자))가 직접 실행·확인·회신·전달해야 할 구체적 행동(To-Do)만** 동사형으로 짧게 적으세요.
+- **오직 나(YourName 프로)가 직접 실행·확인·회신·전달해야 할 구체적 행동(To-Do)만** 동사형으로 짧게 적으세요.
 - 단순 수량/합의 사실/상대방이 알아서 할 일은 핵심 요약에만 쓰고 여기엔 넣지 마세요.
 - 각 항목 맨 앞에 \`[현장명 또는 회사명]\` 태그를 붙이고, 기한이 있으면 오늘(${today}) 기준 \`[기한: YYYY-MM-DD]\`를 붙이세요.
 - 내가 따로 할 일이 전혀 없으면 단독 줄로 \`- 특이사항 없음\` 한 줄만 적으세요.
@@ -940,6 +1189,423 @@ ${transcriptPart}`;
 
       fs.writeFileSync(fullPath, finalContent, 'utf8');
       return jsonResponse(res, 200, { ok: true, name: mdName, content: finalContent });
+    }
+
+    // API: Full-text search across ALL analyzed call transcripts (with exact timestamp jump targets, 0 API cost!)
+    if (pathname === '/api/call/search' && req.method === 'GET') {
+      const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+      if (!q || !fs.existsSync(GDRIVE_CALL_TEXT_DIR)) {
+        return jsonResponse(res, 200, { ok: true, results: [] });
+      }
+      const terms = q.split(/\s+/).filter(Boolean);
+      const files = fs.readdirSync(GDRIVE_CALL_TEXT_DIR).filter(f => f.endsWith('.md') || f.endsWith('.txt'));
+      const results = [];
+      for (const f of files) {
+        const full = path.join(GDRIVE_CALL_TEXT_DIR, f);
+        const raw = fs.readFileSync(full, 'utf8');
+        const lowAll = raw.toLowerCase();
+        if (!terms.every(t => lowAll.includes(t))) continue;
+        const lines = raw.split(/\r?\n/);
+        const matches = [];
+        for (const line of lines) {
+          const ll = line.toLowerCase();
+          if (terms.some(t => ll.includes(t))) {
+            const tm = line.match(/\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]/);
+            const sec = tm ? (tm[3] !== undefined ? Number(tm[1]) * 3600 + Number(tm[2]) * 60 + Number(tm[3]) : Number(tm[1]) * 60 + Number(tm[2])) : -1;
+            matches.push({ text: line.trim().slice(0, 140), ts: tm ? tm[0] : '', sec });
+            if (matches.length >= 4) break;
+          }
+        }
+        const st = fs.statSync(full);
+        results.push({ name: f, mtime: st.mtimeMs, matches });
+      }
+      results.sort((a, b) => b.mtime - a.mtime);
+      return jsonResponse(res, 200, { ok: true, results: results.slice(0, 40) });
+    }
+
+    // API: Contact Mini-CRM (aggregates all past call summaries + open todos for a contact)
+    if (pathname === '/api/call/crm' && req.method === 'GET') {
+      const contact = (url.searchParams.get('contact') || '').trim();
+      if (!contact) return jsonResponse(res, 400, { ok: false, error: 'contact required' });
+      const lowC = contact.toLowerCase();
+      const calls = [];
+      if (fs.existsSync(GDRIVE_CALL_TEXT_DIR)) {
+        const files = fs.readdirSync(GDRIVE_CALL_TEXT_DIR)
+          .filter(f => (f.endsWith('.md') || f.endsWith('.txt')) && f.toLowerCase().includes(lowC))
+          .map(f => ({ name: f, mtime: fs.statSync(path.join(GDRIVE_CALL_TEXT_DIR, f)).mtimeMs }))
+          .sort((a, b) => b.mtime - a.mtime);
+        for (const f of files.slice(0, 15)) {
+          const md = fs.readFileSync(path.join(GDRIVE_CALL_TEXT_DIR, f.name), 'utf8');
+          const sumMatch = md.match(/##\s*핵심 요약\r?\n([\s\S]*?)(?:\r?\n## |\r?\n---|\s*$)/);
+          const summary = sumMatch ? sumMatch[1].trim().slice(0, 350) : md.slice(0, 220);
+          calls.push({ name: f.name, mtime: f.mtime, summary });
+        }
+      }
+      const todos = getActiveTodos().filter(t => t.text.toLowerCase().includes(lowC));
+      return jsonResponse(res, 200, { ok: true, contact, callCount: calls.length, calls, todos });
+    }
+
+    // API: Zoom Active-Speaker UIA Watcher (start / stop)
+    if (pathname === '/api/meeting/zoom-watch/start' && req.method === 'POST') {
+      if (globalThis.__zoomWatchProc) {
+        try { globalThis.__zoomWatchProc.kill(); } catch {}
+        globalThis.__zoomWatchProc = null;
+      }
+      const logPath = path.join(os.tmpdir(), `jarvis_zoom_speakers_${Date.now()}.txt`);
+      globalThis.__zoomWatchLog = logPath;
+      globalThis.__zoomWatchProc = spawn('powershell.exe', [
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+        path.join(__dirname, 'zoom_speaker_watch.ps1'), '-OutFile', logPath
+      ], { windowsHide: true, stdio: 'ignore' });
+      return jsonResponse(res, 200, { ok: true, watching: true });
+    }
+    if (pathname === '/api/meeting/zoom-watch/stop' && req.method === 'POST') {
+      if (globalThis.__zoomWatchProc) {
+        try { globalThis.__zoomWatchProc.kill(); } catch {}
+        globalThis.__zoomWatchProc = null;
+      }
+      let timeline = '';
+      try {
+        if (globalThis.__zoomWatchLog && fs.existsSync(globalThis.__zoomWatchLog)) {
+          timeline = fs.readFileSync(globalThis.__zoomWatchLog, 'utf8').trim();
+          fs.unlinkSync(globalThis.__zoomWatchLog);
+        }
+      } catch {}
+      globalThis.__zoomWatchLog = '';
+      return jsonResponse(res, 200, { ok: true, timeline });
+    }
+
+    // API: 1-Click PC-Native WASAPI + Screen Zoom Recorder (ZERO browser popup, ZERO checkbox, ZERO 2-min GC cutoff!)
+    if (pathname === '/api/meeting/native/start' && req.method === 'POST') {
+      if (globalThis.__nativeRec && globalThis.__nativeRec.recording) {
+        return jsonResponse(res, 409, { ok: false, error: '이미 PC 원클릭 녹화가 진행 중입니다.' });
+      }
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      const titleRaw = String(body.title || '줌미팅').replace(/[\\/:*?"<>|]/g, '_').trim() || '줌미팅';
+      const withVideo = body.video !== false;
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const folder = path.join(__dirname, 'meetings', `${stamp}_${titleRaw}`);
+      fs.mkdirSync(folder, { recursive: true });
+
+      const stopFlag = path.join(folder, 'stop.flag');
+      const spkFile = path.join(folder, 'speakers.txt');
+      const rawVid = path.join(folder, 'raw_video.mp4');
+      const ffmpegPath = 'C:\\Program Files\\Wondershare\\Recoverit\\ffmpeg.exe';
+
+      const audioProc = spawn('powershell.exe', [
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+        path.join(__dirname, 'wasapi_capture.ps1'), '-OutDir', folder, '-StopFlag', stopFlag
+      ], { windowsHide: true, stdio: 'ignore' });
+
+      const spkProc = spawn('powershell.exe', [
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+        path.join(__dirname, 'zoom_speaker_watch.ps1'), '-OutFile', spkFile
+      ], { windowsHide: true, stdio: 'ignore' });
+
+      let vidProc = null;
+      let vidActive = false;
+      if (withVideo && fs.existsSync(ffmpegPath)) {
+        vidProc = spawn(ffmpegPath, [
+          '-hide_banner', '-y', '-f', 'gdigrab', '-framerate', '5', '-i', 'desktop',
+          '-vf', "scale='min(1280,iw)':-2", '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '30',
+          '-pix_fmt', 'yuv420p', rawVid
+        ], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+        vidActive = true;
+        vidProc.on('exit', () => { if (globalThis.__nativeRec) globalThis.__nativeRec.vidActive = false; });
+      }
+
+      globalThis.__nativeRec = {
+        recording: true,
+        startedAt: Date.now(),
+        title: titleRaw,
+        folder,
+        stopFlag,
+        spkFile,
+        rawVid,
+        ffmpegPath,
+        audioProc,
+        spkProc,
+        vidProc,
+        vidActive,
+        withVideo,
+      };
+      return jsonResponse(res, 200, { ok: true, folder, withVideo });
+    }
+
+    if (pathname === '/api/meeting/native/status' && req.method === 'GET') {
+      const r = globalThis.__nativeRec;
+      if (!r || !r.recording) return jsonResponse(res, 200, { ok: true, recording: false });
+      let lvls = { sys: 0, mic: 0, sysStatus: 'starting', micStatus: 'starting' };
+      try {
+        const lp = path.join(r.folder, 'levels.json');
+        if (fs.existsSync(lp)) lvls = JSON.parse(fs.readFileSync(lp, 'utf8'));
+      } catch {}
+      return jsonResponse(res, 200, {
+        ok: true,
+        recording: true,
+        elapsedSec: Math.floor((Date.now() - r.startedAt) / 1000),
+        videoActive: Boolean(r.vidActive),
+        folder: r.folder,
+        ...lvls,
+      });
+    }
+
+    if (pathname === '/api/meeting/native/stop' && req.method === 'POST') {
+      const r = globalThis.__nativeRec;
+      if (!r || !r.recording) return jsonResponse(res, 400, { ok: false, error: '진행 중인 PC 녹화가 없습니다.' });
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      const participants = String(body.participants || '').trim();
+      const userNotes = String(body.notes || '').trim();
+      r.recording = false;
+
+      // 1. Signal clean stop to WASAPI & ffmpeg & speaker watcher
+      try { fs.writeFileSync(r.stopFlag, 'stop', 'utf8'); } catch {}
+      if (r.vidProc) { try { r.vidProc.stdin.write('q\n'); } catch {} }
+      if (r.spkProc) { try { r.spkProc.kill(); } catch {} }
+
+      const waitProc = (proc, ms) => new Promise(resolve => {
+        if (!proc || proc.exitCode !== null) return resolve();
+        const t = setTimeout(() => { try { proc.kill(); } catch {} resolve(); }, ms);
+        proc.once('exit', () => { clearTimeout(t); resolve(); });
+      });
+      await Promise.all([waitProc(r.audioProc, 4500), waitProc(r.vidProc, 4500)]);
+
+      // 2. Merge sys_audio.wav (+ optional comm_audio.wav for Bluetooth Hands-Free) + mic_audio.wav -> meeting_audio.m4a
+      const sysWav = path.join(r.folder, 'sys_audio.wav');
+      const commWav = path.join(r.folder, 'comm_audio.wav');
+      const micWav = path.join(r.folder, 'mic_audio.wav');
+      const outAudio = path.join(r.folder, 'meeting_audio.m4a');
+      const outVideo = path.join(r.folder, 'meeting_video.mp4');
+
+      const runFf = (args) => new Promise((resolve) => {
+        const p = spawn(r.ffmpegPath, args, { windowsHide: true, stdio: 'ignore' });
+        p.on('exit', code => resolve(code === 0));
+        p.on('error', () => resolve(false));
+      });
+
+      const wavInputs = [sysWav, commWav, micWav].filter(f => fs.existsSync(f) && fs.statSync(f).size > 100);
+      if (wavInputs.length >= 2) {
+        const ffArgs = ['-hide_banner', '-y'];
+        for (const f of wavInputs) ffArgs.push('-i', f);
+        const labels = wavInputs.map((_, i) => `[${i}:a]`).join('');
+        ffArgs.push(
+          '-filter_complex', `${labels}amix=inputs=${wavInputs.length}:duration=longest:dropout_transition=0,volume=${wavInputs.length}.0[aout]`,
+          '-map', '[aout]', '-c:a', 'aac', '-b:a', '64k', outAudio
+        );
+        await runFf(ffArgs);
+      } else if (wavInputs.length === 1) {
+        await runFf(['-hide_banner', '-y', '-i', wavInputs[0], '-c:a', 'aac', '-b:a', '64k', outAudio]);
+      }
+
+      let hasVideo = false;
+      const hasAudio = fs.existsSync(outAudio) && fs.statSync(outAudio).size > 500;
+      if (fs.existsSync(r.rawVid) && fs.statSync(r.rawVid).size > 10000 && hasAudio) {
+        hasVideo = await runFf([
+          '-hide_banner', '-y', '-i', r.rawVid, '-i', outAudio,
+          '-c:v', 'copy', '-c:a', 'copy', '-shortest', outVideo
+        ]);
+      }
+
+      // Clean temp files once final audio is safely written
+      if (hasAudio) {
+        for (const tmp of [sysWav, commWav, micWav, path.join(r.folder, 'levels.json'), r.stopFlag]) {
+          try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+        }
+        if (hasVideo) { try { fs.unlinkSync(r.rawVid); } catch {} }
+      }
+
+      let speakerLog = '';
+      try { if (fs.existsSync(r.spkFile)) speakerLog = fs.readFileSync(r.spkFile, 'utf8').trim(); } catch {}
+      const finalFile = hasVideo ? outVideo : outAudio;
+      const finalSize = fs.existsSync(finalFile) ? fs.statSync(finalFile).size : 0;
+      const meta = [
+        `# 회의 녹화 정보: ${r.title}`,
+        `- 일시: ${new Date(r.startedAt).toLocaleString('ko-KR')}`,
+        `- 방식: PC 원클릭 WASAPI 네이티브 (${hasVideo ? '화면+PC소리+내마이크' : 'PC소리+내마이크'})`,
+        `- 파일: ${finalFile} (${(finalSize / (1024 * 1024)).toFixed(2)} MB)`,
+        participants ? `- 참석자: ${participants}` : '',
+        userNotes ? `\n## 회의 중 메모\n${userNotes}` : '',
+        speakerLog ? `\n## Zoom 활성 마이크 발언자 로그\n${speakerLog}` : '',
+      ].filter(Boolean).join('\n');
+      fs.writeFileSync(path.join(r.folder, 'info.md'), meta + '\n', 'utf8');
+      globalThis.__nativeRec = null;
+
+      return jsonResponse(res, 200, {
+        ok: true,
+        folder: r.folder,
+        mediaFile: finalFile,
+        audioFile: hasAudio ? outAudio : '',
+        hasVideo,
+        sizeMB: Number((finalSize / (1024 * 1024)).toFixed(2)),
+        speakerLog,
+      });
+    }
+
+    // API: Save Zoom Video+Audio + Active-Speaker Log + Notes locally for Antigravity direct analysis (0 API cost!)
+    if (pathname === '/api/meeting/save-raw' && req.method === 'POST') {
+      const buf = await readBody(req, 500 * 1024 * 1024);
+      const titleRaw = decodeURIComponent(req.headers['x-meeting-title'] || '줌미팅').replace(/[\\/:*?"<>|]/g, '_').trim() || '줌미팅';
+      const notesB64 = String(req.headers['x-meeting-notes'] || '');
+      const userNotes = notesB64 ? Buffer.from(notesB64, 'base64').toString('utf8').trim() : '';
+      const partB64 = String(req.headers['x-meeting-participants'] || '');
+      const participants = partB64 ? Buffer.from(partB64, 'base64').toString('utf8').trim() : '';
+      const spkB64 = String(req.headers['x-zoom-speakers'] || '');
+      const speakerLog = spkB64 ? Buffer.from(spkB64, 'base64').toString('utf8').trim() : '';
+      const isVideo = req.headers['x-has-video'] === '1';
+
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
+      const folder = path.join(__dirname, 'meetings', `${stamp}_${titleRaw}`);
+      fs.mkdirSync(folder, { recursive: true });
+      const mediaFile = path.join(folder, isVideo ? 'meeting_video.webm' : 'meeting_audio.webm');
+      fs.writeFileSync(mediaFile, buf);
+      if (speakerLog) fs.writeFileSync(path.join(folder, 'speakers.txt'), speakerLog, 'utf8');
+      const meta = [
+        `# 회의 녹화 정보: ${titleRaw}`,
+        `- 일시: ${now.toLocaleString('ko-KR')}`,
+        `- 파일: ${mediaFile} (${(buf.length / (1024 * 1024)).toFixed(1)} MB)`,
+        participants ? `- 참석자: ${participants}` : '',
+        userNotes ? `\n## 회의 중 메모\n${userNotes}` : '',
+        speakerLog ? `\n## Zoom 활성 마이크 발언자 로그\n${speakerLog}` : '',
+      ].filter(Boolean).join('\n');
+      fs.writeFileSync(path.join(folder, 'info.md'), meta + '\n', 'utf8');
+      return jsonResponse(res, 200, { ok: true, folder, mediaFile, sizeMB: Number((buf.length / (1024 * 1024)).toFixed(1)) });
+    }
+
+    // API: Face-to-Face & Zoom Meeting Recorder + User Rough Notes + Active-Speaker Timeline (supports 18MB+ up to 2h!)
+    if (pathname === '/api/meeting/analyze' && req.method === 'POST') {
+      const buf = await readBody(req, 120 * 1024 * 1024);
+      const titleRaw = decodeURIComponent(req.headers['x-meeting-title'] || '현장미팅').replace(/[\\/:*?"<>|]/g, '_').trim() || '현장미팅';
+      const notesB64 = String(req.headers['x-meeting-notes'] || '');
+      const userNotes = notesB64 ? Buffer.from(notesB64, 'base64').toString('utf8').trim() : '';
+      const partB64 = String(req.headers['x-meeting-participants'] || '');
+      const participants = partB64 ? Buffer.from(partB64, 'base64').toString('utf8').trim() : '';
+      const spkB64 = String(req.headers['x-zoom-speakers'] || '');
+      const speakerLog = spkB64 ? Buffer.from(spkB64, 'base64').toString('utf8').trim() : '';
+      const apiKey = readGeminiKeyFromEnv();
+      if (!apiKey) return jsonResponse(res, 500, { ok: false, error: 'GEMINI_API_KEY가 없습니다.' });
+
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad(now.getMonth()+1)}${pad(now.getDate())}${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const audioName = `회의_${titleRaw}_${stamp}.webm`;
+      const mdName = `회의_${titleRaw}_${stamp}.md`;
+      fs.mkdirSync(GDRIVE_CALL_AUDIO_DIR, { recursive: true });
+      fs.mkdirSync(GDRIVE_CALL_TEXT_DIR, { recursive: true });
+      fs.writeFileSync(path.join(GDRIVE_CALL_AUDIO_DIR, audioName), buf);
+
+      const gEntries = Object.entries(readGlossary()).map(([w, r]) => `- ${w} → ${r}`).join('\n');
+      const extraBlocks = [];
+      if (participants) extraBlocks.push(`[참석자 명단 — 대화 속 호칭과 목소리를 이 이름들에 매칭하세요]\n${participants}`);
+      if (speakerLog) extraBlocks.push(`[Zoom 활성 마이크 감지 타임라인 — 해당 시각에 말한 화자 이름 참고]\n${speakerLog.slice(0, 6000)}`);
+      if (userNotes) extraBlocks.push(`[사용자가 회의 중 직접 적은 핵심 메모 — 최우선으로 살려 상세히 확장]\n${userNotes}`);
+      if (gEntries) extraBlocks.push(`[사용자 용어 교정 사전]\n${gEntries}`);
+
+      const prompt = `당신은 대면·Zoom 화상회의 녹음을 정밀하게 분석해 회의록을 작성하는 전문 비서입니다. (회의명: "${titleRaw}")
+${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
+아래 4개 섹션만 깔끔하게 한국어 마크다운으로 작성하세요.
+
+## 핵심 요약
+- **관련 현장/프로젝트:** (회의 주제/현장명)
+- (회의 목적, 전체 결론, 합의 사항을 4~6줄로 명료하게 정리)
+
+## 논의된 주요 이슈
+- (회의 중 제기된 기술·일정·설계·협의 이슈와 각 담당자 의견을 불릿으로 정리)
+
+## 결정사항 및 할 일
+- **오직 나(YourName 프로)가 직접 실행·확인·회신·전달해야 할 구체적 행동(To-Do)만** 동사형으로 적으세요.
+- 각 항목 맨 앞에 \`[${titleRaw}]\` 또는 현장명 태그를 붙이고, 기한이 있으면 오늘(${now.toISOString().slice(0, 10)}) 기준으로 \`[기한: YYYY-MM-DD]\`를 붙이세요.
+- 내가 할 일이 없으면 단독 줄로 \`- 특이사항 없음\`만 적으세요.
+
+## 대화 전문
+[00:00] 화자이름(또는 나): 발언 내용 (타임스탬프와 함께 빠짐없이 기록)`;
+
+      // Use inline base64 for <=18MB, or Gemini Files API resumable upload for long 1~2h meetings!
+      let mainAudioPart;
+      let uploadedFileName = '';
+      if (buf.length <= 18 * 1024 * 1024) {
+        mainAudioPart = { inline_data: { mime_type: 'audio/webm', data: buf.toString('base64') } };
+      } else {
+        const initRes = await fetch(`https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(apiKey)}`, {
+          method: 'POST',
+          headers: {
+            'X-Goog-Upload-Protocol': 'resumable',
+            'X-Goog-Upload-Command': 'start',
+            'X-Goog-Upload-Header-Content-Length': String(buf.length),
+            'X-Goog-Upload-Header-Content-Type': 'audio/webm',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ file: { display_name: audioName } }),
+        });
+        const uploadUrl = initRes.headers.get('x-goog-upload-url');
+        if (!uploadUrl) return jsonResponse(res, 500, { ok: false, error: '대용량 회의 파일 업로드 URL 생성 실패' });
+        const upRes = await fetch(uploadUrl, {
+          method: 'POST',
+          headers: { 'Content-Length': String(buf.length), 'X-Goog-Upload-Offset': '0', 'X-Goog-Upload-Command': 'upload, finalize' },
+          body: buf,
+        });
+        const upJson = await upRes.json();
+        if (!upRes.ok || !upJson.file?.uri) return jsonResponse(res, 500, { ok: false, error: '대용량 회의 파일 업로드 실패' });
+        uploadedFileName = upJson.file.name || '';
+        mainAudioPart = { file_data: { mime_type: 'audio/webm', file_uri: upJson.file.uri } };
+      }
+
+      const parts = [];
+      const voiceAnchorPath = path.join(__dirname, 'my_voice_anchor.m4a');
+      if (fs.existsSync(voiceAnchorPath)) {
+        parts.push({ text: '아래 첫 번째 오디오는 사용자 "나(YourName 프로)"의 실제 목소리 기준 샘플입니다. 이 샘플은 요약/전사하지 말고 음색만 기억하세요.' });
+        parts.push({ inline_data: { mime_type: 'audio/mp4', data: fs.readFileSync(voiceAnchorPath).toString('base64') } });
+        parts.push({ text: '아래 두 번째 오디오가 실제 회의 녹음입니다. 첫 번째 샘플과 같은 목소리는 "나"로, 다른 참석자들은 참석자 명단과 Zoom 발언자 로그를 참고해 이름을 정확히 구분하세요.' });
+      }
+      parts.push(mainAudioPart);
+      parts.push({ text: prompt });
+
+      try {
+        const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.1 } }),
+        });
+        const gJson = await gRes.json();
+        const text = (gJson.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
+        if (!gRes.ok || !text) return jsonResponse(res, 500, { ok: false, error: gJson.error?.message || '회의록 생성 실패' });
+
+        const fullMd = `# 통화 기록: 회의_${titleRaw}_${stamp}\n- 일시: ${now.toLocaleString('ko-KR')}\n- 분석 엔진: Gemini 회의록 (\`gemini-3.8-flash\`${speakerLog ? ' + Zoom 화자감지' : ''})\n- 원본 보관: \`G:\\내 드라이브\\통화기록\\원본\\${audioName}\`\n\n${text}\n`;
+        fs.writeFileSync(path.join(GDRIVE_CALL_TEXT_DIR, mdName), fullMd, 'utf8');
+        return jsonResponse(res, 200, { ok: true, fileName: mdName, content: fullMd });
+      } finally {
+        if (uploadedFileName) {
+          fetch(`https://generativelanguage.googleapis.com/v1beta/${uploadedFileName}?key=${encodeURIComponent(apiKey)}`, { method: 'DELETE' }).catch(() => {});
+        }
+      }
+    }
+
+    // API: Vision / Shared Photo & PDF Analysis (for Android Share Target & Jarvis photo attach)
+    if (pathname === '/api/vision/analyze' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req, 25 * 1024 * 1024)).toString('utf8'));
+      const { base64, mimeType, prompt: userPrompt, fileName } = body;
+      const apiKey = readGeminiKeyFromEnv();
+      if (!apiKey) return jsonResponse(res, 500, { ok: false, error: 'GEMINI_API_KEY가 없습니다.' });
+      const parts = [];
+      if (base64) {
+        parts.push({ inline_data: { mime_type: mimeType || 'image/jpeg', data: base64 } });
+      }
+      const pText = (userPrompt && userPrompt.trim())
+        ? userPrompt.trim()
+        : `첨부된 이미지/문서(${fileName || '파일'})의 내용을 한국어로 핵심만 깔끔하게 분석해 주세요. 명판/치수/도면/카톡 대화/일정/할 일이 있다면 항목별로 정리해 주세요.`;
+      parts.push({ text: pText });
+      const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.2 } }),
+      });
+      const gJson = await gRes.json();
+      const reply = (gJson.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
+      if (!gRes.ok || !reply) return jsonResponse(res, 500, { ok: false, error: gJson.error?.message || '이미지 분석 실패' });
+      return jsonResponse(res, 200, { ok: true, reply });
     }
 
     // API: Stream original call audio (.m4a/.mp3/etc.) with HTTP Range support for instant timestamp seeking (0 API cost!)
@@ -1044,7 +1710,7 @@ ${transcriptPart}`;
             const refinePrompt = `아래는 한국어 업무 통화녹음(파일명: "${finalAudioName}", 길이: ${duration}초)을 로컬 Whisper large-v3-turbo + 성문 화자분리로 1차 추출한 초안입니다.
 
 [중요 규칙]
-1. 사용자("나")는 우리회사 소속 "나(사용자)"입니다. 상대방이 "프로님"이라고 부르는 대상이 "나"입니다. 파일명의 이름/회사가 "상대방"입니다.
+1. 사용자("나")는 MyCompany 소속 "YourName 프로(프로님)"입니다. 상대방이 "프로님"이라고 부르는 대상이 "나"입니다. 파일명의 이름/회사가 "상대방"입니다.
 2. 1차 성문 화자분리가 일부 뒤바뀌거나 짧은 응답("네", "아니요" 등)의 화자가 어긋난 경우, 대화 흐름과 호칭("프로님" 등)을 근거로 화자를 "나" / "상대방"으로 정확히 교정하세요.
 3. 어떤 대사도 생략하거나 합치지 말고 원문 발화를 빠짐없이 유지하되, 명백한 음성인식 오타(예: 도전→도면, 두 명들이→두 대로 등 문맥상 확실한 오타)만 자연스럽게 교정하세요.
 4. 아래 3개 섹션만 깔끔한 한국어 마크다운으로 출력하세요 (불필요한 인사말 금지):
@@ -1076,7 +1742,7 @@ ${rawLines}`;
           `- 일시: ${new Date().toLocaleString('ko-KR')}`,
           duration ? `- 길이: ${duration}초` : null,
           `- 분석 엔진: ${engineLabel}`,
-          `- 원본 보관: \`G:\\My Drive\\CallArchive\\원본\\${finalAudioName}\``,
+          `- 원본 보관: \`G:\\내 드라이브\\통화기록\\원본\\${finalAudioName}\``,
           '',
           bodyMarkdown,
           '',
@@ -1106,7 +1772,9 @@ ${rawLines}`;
       return res.end('Not Found');
     }
     const ext = path.extname(safePath);
-    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+    const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream' };
+    if (ext === '.html') headers['Cache-Control'] = 'no-store';
+    res.writeHead(200, headers);
     fs.createReadStream(safePath).pipe(res);
   } catch (err) {
     console.error('[Server Error]', err);

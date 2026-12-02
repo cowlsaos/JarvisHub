@@ -156,20 +156,20 @@ class CallEndReceiver : BroadcastReceiver() {
         val prompt = """
             당신은 한국어 업무 통화 녹음을 정밀하게 받아쓰고 요약하는 전문 비서입니다. (파일명: "$callName")$glossBlock
             [화자 구분 규칙]
-            - 사용자("나")는 나(사용자)입니다. 파일명의 이름/회사가 "상대방"입니다.
+            - 사용자("나")는 MyCompany 소속 YourName 프로(프로님)입니다. 파일명의 이름/회사가 "상대방"입니다.
             - 목소리 톤, 호칭("프로님" = 나), 문맥을 종합해 화자를 반드시 `나` 또는 `상대방`으로 구분하세요.
             [받아쓰기 규칙]
             - "네", "예", "응", "아니요" 같은 짧은 응답도 절대 생략하지 말고 [MM:SS] 화자: 대사 형식으로 전부 기록하세요.
-            - 자주 쓰는 용어: 제미나이, 클로드, 헤르메스, 옵시디언, 테일스케일, 체크리스트, 컨베이어, 가이드, 프레임, 대칭, 도면, CAD, BOM, 프로젝트A.
+            - 자주 쓰는 용어: 제미나이, 클로드, 헤르메스, 옵시디언, 테일스케일, 체크리스트, MyCompany, 보우캐드, 보우레이아웃스튜디오, 컨베이어, 가이드, 프레임, 대칭, 도면, CAD, BOM, 쿠팡 송파.
             [출력 형식 — 3개 섹션만 출력]
             ## 핵심 요약
             - **관련 현장/프로젝트:** (언급된 현장명/고객사 또는 개인/일상)
             - (통화 목적, 합의 내용, 수량·규격, 상대방이 진행할 사항 등 사실 정리를 3~5줄로 요약)
 
             ## 결정사항 및 할 일
-            - **오직 나(나(사용자))가 직접 실행·확인·회신·전달해야 할 구체적 행동(To-Do)만** 동사형으로 짧게 적으세요.
+            - **오직 나(YourName 프로)가 직접 실행·확인·회신·전달해야 할 구체적 행동(To-Do)만** 동사형으로 짧게 적으세요.
             - 단순 수량/규격 메모, 이미 끝난 합의 사실, 상대방이 알아서 할 일은 위 핵심 요약에만 쓰고 여기엔 절대 넣지 마세요.
-            - 각 항목 맨 앞에 `[현장명 또는 회사명]` 태그를 붙이세요 (예: `[프로젝트A] ...`).
+            - 각 항목 맨 앞에 `[현장명 또는 회사명]` 태그를 붙이세요 (예: `[쿠팡 송파] ...`).
             - 날짜/기한이 있는 항목만 오늘($today) 기준으로 맨 뒤에 `[기한: YYYY-MM-DD]` 또는 `[기한: YYYY-MM-DD HH:mm]`을 붙이고, 기한이 없으면 생략하세요.
             - 내가 따로 할 일이 전혀 없으면 단독 줄로 `- 특이사항 없음` 한 줄만 적으세요.
 
@@ -181,7 +181,7 @@ class CallEndReceiver : BroadcastReceiver() {
         val anchorFile = File(context.filesDir, "my_voice_anchor.m4a")
         if (anchorFile.exists() && anchorFile.length() > 1000L) {
             val anchorB64 = Base64.encodeToString(anchorFile.readBytes(), Base64.NO_WRAP)
-            reqParts.put(JSONObject().put("text", "아래 첫 번째 오디오는 사용자 '나(나(사용자))'의 실제 목소리 기준 샘플입니다. 음색·톤만 기억하고 이 샘플은 절대 요약·전사하지 마세요."))
+            reqParts.put(JSONObject().put("text", "아래 첫 번째 오디오는 사용자 '나(YourName 프로)'의 실제 목소리 기준 샘플입니다. 음색·톤만 기억하고 이 샘플은 절대 요약·전사하지 마세요."))
             reqParts.put(JSONObject().put("inline_data", JSONObject().put("mime_type", "audio/mp4").put("data", anchorB64)))
             reqParts.put(JSONObject().put("text", "아래 두 번째 오디오가 실제 분석할 통화 녹음입니다. 첫 번째 기준 샘플과 같은 목소리만 '나'로, 다른 목소리는 '상대방'으로 처음부터 끝까지 일관되게 표기하세요."))
         }
@@ -231,7 +231,7 @@ class CallEndReceiver : BroadcastReceiver() {
             setRequestProperty("Content-Type", "application/json")
         }
         val payload = JSONObject()
-            .put("token", prefs.getString("appsScriptToken", "CHANGE_ME_SECRET_TOKEN"))
+            .put("token", prefs.getString("appsScriptToken", "jarvis-jarvishub"))
             .put("action", "save_call")
             .put("mdName", mdName)
             .put("markdown", markdown)

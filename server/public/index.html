@@ -334,8 +334,7 @@
       <button id="proxToggleBtn" class="hidden" title="귀에 대고 말하기 ON/OFF">👂 ON</button>
       <select id="modelSelect" title="자비스 모델">
         <option value="openai-codex|gpt-6-sol">GPT-6</option>
-        <option value="anthropic|claude-sonnet-4-6">Claude Sonnet</option>
-        <option value="anthropic|claude-opus-4-6">Claude Opus</option>
+        <option value="gemini|gemini-3.8-flash">Gemini 3.8 Flash (공식API)</option>
       </select>
       <button id="newChatBtn">+ 새 대화</button>
     </div>
@@ -345,10 +344,17 @@
     <!-- TAB 1: JARVIS -->
     <section id="view-jarvis" class="view active">
       <div class="messages" id="jarvisMsgs">
-        <div class="msg system">Tailscale 직통 연결됨 · 귀에 대고 말하거나 🎤 꾹 눌러 지시해 보세요.</div>
+        <div class="msg system">Tailscale 직통 연결됨 · 글로 치거나 귀에 대고(📞) 바로 대화해 보세요.</div>
+      </div>
+      <div id="liveCallBanner" class="hidden" style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 14px; background:rgba(34,197,94,0.14); border-top:1px solid rgba(34,197,94,0.4); font-size:13px; color:#86efac;">
+        <span id="liveCallStatus">📞 자비스 연결 중...</span>
+        <button id="liveCallHangupBtn" style="background:#ef4444; color:#fff; border:none; border-radius:8px; padding:5px 12px; font-size:12.5px; font-weight:600; cursor:pointer;">끊기</button>
       </div>
       <div class="composer">
+        <button class="mic-btn" id="jarvisPhotoBtn" title="사진·도면·PDF 첨부 분석" style="font-size:16px;">📷</button>
+        <input type="file" id="jarvisPhotoInput" accept="image/*,.pdf" class="hidden" />
         <textarea id="jarvisInput" rows="1" placeholder="자비스에게 지시하기..."></textarea>
+        <button class="mic-btn" id="jarvisLiveCallBtn" title="자비스 실시간 전화 (0.5초 응답)" style="font-size:16px;">📞</button>
         <button class="mic-btn" id="jarvisMic" title="음성 입력">🎤</button>
         <button class="btn-accent send-btn" id="jarvisSend">전송</button>
       </div>
@@ -391,13 +397,43 @@
       <div class="toolbar">
         <span style="font-weight:600; font-size:14px;">📞 통화 타임라인</span>
         <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
+          <button id="meetingRecToggleBtn" style="font-size:12px;">🎙️ 회의 녹음</button>
           <button class="btn-ok hidden" id="latestCallBtn">📞 직전 통화 분석</button>
           <button class="btn-accent" id="uploadCallBtn">📤 파일 선택</button>
           <input type="file" id="callFileInput" accept="audio/*,.m4a,.mp3,.wav,.ogg" class="hidden" />
         </div>
       </div>
+      <div id="meetingRecBox" class="hidden" style="padding:10px 12px; background:var(--panel); border-bottom:1px solid var(--border); display:flex; flex-direction:column; gap:6px;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <select id="meetingModeSelect" style="background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 8px; font-size:12.5px;">
+            <option value="native_zoom">⚡ 원클릭 줌 녹화 (팝업·체크박스 없음 · 0원)</option>
+            <option value="zoom_video">🎬 크롬 줌 화면+음성 녹화 (팝업 방식 · 0원)</option>
+            <option value="zoom">💻 줌 음성만 자동 AI 회의록 (상대방+내마이크)</option>
+            <option value="mic">🎤 대면 회의 (마이크만)</option>
+          </select>
+          <select id="meetingMicSelect" style="background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 8px; font-size:12px; max-width:190px;" title="녹음에 사용할 내 마이크">
+            <option value="">🎤 기본 마이크 (자동)</option>
+          </select>
+          <input id="meetingTitleInput" placeholder="회의 제목 (예: 쿠팡 줌미팅)" style="flex:1; min-width:130px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:13px; outline:none;" />
+          <button class="btn-ok" id="meetingRecActionBtn">🔴 녹음 시작</button>
+        </div>
+        <div id="meetingAudioMeters" class="hidden" style="display:flex; gap:12px; align-items:center; font-size:11.5px; color:var(--muted); background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:5px 10px;">
+          <div style="flex:1; display:flex; align-items:center; gap:6px;">
+            <span style="white-space:nowrap;">🔊 PC/상대</span>
+            <div style="flex:1; height:7px; background:#1e293b; border-radius:4px; overflow:hidden;"><div id="meterSysBar" style="width:0%; height:100%; background:#38bdf8; transition:width 60ms;"></div></div>
+          </div>
+          <div style="flex:1; display:flex; align-items:center; gap:6px;">
+            <span id="meterMicLabel" style="white-space:nowrap;">🎤 내 마이크</span>
+            <div style="flex:1; height:7px; background:#1e293b; border-radius:4px; overflow:hidden;"><div id="meterMicBar" style="width:0%; height:100%; background:#4ade80; transition:width 60ms;"></div></div>
+          </div>
+        </div>
+        <input id="meetingParticipantsInput" placeholder="참석자 이름 (선택, 예: YourName, 홍길동 매니저, 김팀장 — 적으면 화자 정확도 UP!)" style="width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:12px; outline:none;" />
+        <textarea id="meetingNotesInput" rows="2" placeholder="회의 중 키워드나 메모를 짧게 적어두면 녹음·발언자 로그와 합쳐 완벽한 회의록으로 정리해 줍니다..." style="width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; resize:vertical; outline:none;"></textarea>
+        <div id="meetingRecHint" style="font-size:11px; color:var(--muted);">💡 줌/화상회의 모드: 팝업에서 <b>전체 화면</b> 선택 + 하단 <b>[시스템 오디오 공유]</b> 체크해 주세요!</div>
+      </div>
       <div class="search-box" id="callSearchBar" style="padding:8px 12px;">
-        <input id="callSearchInput" placeholder="상대방 이름, 현장, 날짜 검색..." />
+        <input id="callSearchInput" placeholder="이름·날짜 필터 또는 대화 내용 검색..." />
+        <button class="btn-accent" id="deepCallSearchBtn" title="모든 분석된 통화 본문 속 단어 검색" style="font-size:12px;">🔍 내용검색</button>
         <button id="refreshCallsBtn">↻</button>
       </div>
       <div id="callStatusBar" style="padding:7px 14px; font-size:12px; color:var(--muted); border-bottom:1px solid var(--border); background:var(--bg);">
@@ -408,9 +444,11 @@
         <div class="toolbar">
           <button id="backToCallListBtn">← 목록</button>
           <span id="callReaderTitle" style="font-size:13px; font-weight:600; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
+          <button id="openCrmBtn" title="이 사람과의 과거 통화·할 일 누적 이력 보기" style="font-size:12px;">👤 이력</button>
           <button id="swapSpeakersBtn" title="대화 전문의 나 ↔ 상대방 화자 뒤집기" style="font-size:12px;">🔄 화자 뒤집기</button>
         </div>
         <div class="scroll-pane">
+          <div id="callCrmBox" class="hidden" style="margin-bottom:10px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.3); border-radius:12px; padding:10px 12px; font-size:12.5px;"></div>
           <div id="callAudioWrap" class="hidden" style="margin-bottom:10px; background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:8px 10px;">
             <div style="font-size:11.5px; color:var(--muted); margin-bottom:5px;">🎧 대화 전문의 <span style="color:var(--accent);font-weight:700;">[00:00]</span> 시각을 누르면 해당 구간부터 바로 재생됩니다</div>
             <audio id="callAudioPlayer" controls preload="metadata" style="width:100%; height:36px;"></audio>
@@ -418,7 +456,7 @@
           <div id="callChecklistBox" class="checklist-box hidden">
             <div class="checklist-title">✅ 내 할 일에 등록할 항목만 체크하세요</div>
             <div style="display:flex; gap:6px; margin-bottom:8px;">
-              <input id="callSiteTagInput" placeholder="현장/프로젝트 태그 (예: 프로젝트A) — 비우면 AI 태그 유지" style="flex:1; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
+              <input id="callSiteTagInput" placeholder="현장/프로젝트 태그 (예: 쿠팡 송파) — 비우면 AI 태그 유지" style="flex:1; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
             </div>
             <div id="callChecklistItems"></div>
             <button class="btn-ok" id="saveSelectedTodosBtn" style="margin-top:8px; width:100%;">📌 선택한 항목 할 일에 등록</button>
@@ -427,9 +465,9 @@
           <details id="glossaryBox" style="margin-top:12px; background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:10px 12px;">
             <summary style="cursor:pointer; font-size:13px; font-weight:600; color:var(--accent);">✏️ 오타 교정 · 내 용어 사전 학습 (본문 단어 드래그 시 자동 입력)</summary>
             <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px;">
-              <input id="glossWrongInput" placeholder="틀린 단어 (예: 오타예시)" style="flex:1; min-width:110px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
+              <input id="glossWrongInput" placeholder="틀린 단어 (예: 심한석)" style="flex:1; min-width:110px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
               <span style="align-self:center; color:var(--muted);">→</span>
-              <input id="glossRightInput" placeholder="올바른 단어 (예: 정답예시)" style="flex:1; min-width:110px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
+              <input id="glossRightInput" placeholder="올바른 단어 (예: 심한섭)" style="flex:1; min-width:110px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
               <button class="btn-ok" id="glossSaveBtn">교정+학습</button>
             </div>
             <div id="glossChips" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:10px;"></div>
@@ -457,7 +495,7 @@
         </select>
       </div>
       <div class="search-box hidden" id="nasSearchBar">
-        <input id="nasQuery" placeholder="예: 프로젝트A, 도면번호..." />
+        <input id="nasQuery" placeholder="예: INC28FC, DEO, 게이트..." />
         <button class="btn-accent" id="nasSearchBtn">검색</button>
       </div>
       <div class="search-box hidden" id="todoAddBar">
@@ -655,8 +693,24 @@ document.getElementById('newChatBtn').addEventListener('click', () => {
   hermesSessionId = '';
   localStorage.removeItem('jarvis_hermes_sid');
   jarvisMsgs.innerHTML = '';
+  fetch('/api/chat/history/clear', { method: 'POST' }).catch(() => {});
   appendMsg(jarvisMsgs, 'system', '새 대화를 시작했습니다.');
 });
+
+async function loadJarvisChatHistory() {
+  try {
+    const res = await fetch('/api/chat/history');
+    const data = await res.json();
+    if (data.ok && Array.isArray(data.messages) && data.messages.length) {
+      jarvisMsgs.innerHTML = '';
+      for (const m of data.messages) {
+        const prefix = m.via === 'voice' ? '📞 ' : '';
+        appendMsg(jarvisMsgs, m.role === 'user' ? 'user' : 'assistant', prefix + m.text);
+      }
+    }
+  } catch {}
+}
+loadJarvisChatHistory();
 
 async function sendJarvis() {
   const text = jarvisInput.value.trim();
@@ -904,18 +958,300 @@ if (window.AndroidBridge && window.AndroidBridge.getProximityEnabled) {
   });
 }
 
+// Unified 0.5s Jarvis Live Voice Phone (Gemini 2.5 Flash Native Audio + ALL 7 PC Tools!)
+let liveWs = null;
+let liveRecCtx = null;
+let livePlayCtx = null;
+let liveMicStream = null;
+let liveProcessor = null;
+let liveActive = false;
+let liveStartAt = 0;
+let liveTimerId = null;
+let liveMonthlyMin = 0;
+let liveNextPlayTime = 0;
+let liveActiveSources = [];
+let liveUserBubble = null;
+let liveUserText = '';
+let liveAiBubble = null;
+let liveAiText = '';
+let liveLastVoiceAt = 0;
+
+const liveCallBanner = document.getElementById('liveCallBanner');
+const liveCallStatus = document.getElementById('liveCallStatus');
+const jarvisLiveCallBtn = document.getElementById('jarvisLiveCallBtn');
+
+function liveStopAllPlayback() {
+  for (const s of liveActiveSources) { try { s.stop(); } catch {} }
+  liveActiveSources = [];
+  if (livePlayCtx) liveNextPlayTime = livePlayCtx.currentTime;
+}
+
+function liveFlushTurnToHistory() {
+  const u = liveUserText.trim();
+  const a = liveAiText.trim();
+  if (u) fetch('/api/chat/history/append', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'user', text: u, via: 'voice' }) }).catch(() => {});
+  if (a) fetch('/api/chat/history/append', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'ai', text: a, via: 'voice' }) }).catch(() => {});
+  liveUserBubble = null; liveUserText = '';
+  liveAiBubble = null; liveAiText = '';
+}
+
+function livePlayPcm24k(b64) {
+  if (!livePlayCtx) return;
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const samples = Math.floor(bytes.length / 2);
+  if (!samples) return;
+  const view = new DataView(bytes.buffer);
+  const buf = livePlayCtx.createBuffer(1, samples, 24000);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < samples; i++) ch[i] = view.getInt16(i * 2, true) / 32768;
+  const src = livePlayCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(livePlayCtx.destination);
+  const startAt = Math.max(livePlayCtx.currentTime, liveNextPlayTime);
+  src.start(startAt);
+  liveNextPlayTime = startAt + buf.duration;
+  liveActiveSources.push(src);
+  src.onended = () => { liveActiveSources = liveActiveSources.filter(x => x !== src); };
+}
+
+function downsampleTo16kBase64(float32, inRate) {
+  const ratio = inRate / 16000;
+  const outLen = Math.floor(float32.length / ratio);
+  const pcm = new Int16Array(outLen);
+  let sumSq = 0;
+  for (let i = 0; i < outLen; i++) {
+    const s = Math.max(-1, Math.min(1, float32[Math.floor(i * ratio)] || 0));
+    sumSq += s * s;
+    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+  }
+  const rms = Math.sqrt(sumSq / Math.max(1, outLen));
+  const bytes = new Uint8Array(pcm.buffer);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return { b64: btoa(bin), rms };
+}
+
+async function startJarvisLiveCall(useEarpiece = false) {
+  if (liveActive) return;
+  liveActive = true;
+  liveStartAt = Date.now();
+  liveLastVoiceAt = Date.now();
+  liveUserBubble = null; liveUserText = '';
+  liveAiBubble = null; liveAiText = '';
+  liveCallBanner.classList.remove('hidden');
+  liveCallStatus.textContent = '📞 자비스 연결 중...';
+  jarvisLiveCallBtn.classList.add('recording');
+  if (useEarpiece && window.AndroidBridge && window.AndroidBridge.setEarpieceMode) {
+    try { window.AndroidBridge.setEarpieceMode(true); } catch {}
+  }
+
+  try {
+    const cfgRes = await fetch('/api/live/session-config');
+    const cfg = await cfgRes.json();
+    if (!cfg.ok) throw new Error(cfg.error || 'Live 설정 오류');
+    liveMonthlyMin = cfg.monthlyMinutes || 0;
+
+    liveMicStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+    });
+    liveRecCtx = new (window.AudioContext || window.webkitAudioContext)();
+    livePlayCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+    if (liveRecCtx.state === 'suspended') await liveRecCtx.resume();
+    if (livePlayCtx.state === 'suspended') await livePlayCtx.resume();
+    liveNextPlayTime = livePlayCtx.currentTime;
+
+    liveWs = new WebSocket(cfg.wsUrl);
+    liveWs.onopen = () => {
+      liveWs.send(JSON.stringify({
+        setup: {
+          model: cfg.model,
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } }
+          },
+          realtimeInputConfig: {
+            automaticActivityDetection: {
+              disabled: false,
+              endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+              silenceDurationMs: 500
+            }
+          },
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          systemInstruction: { parts: [{ text: cfg.systemInstruction }] },
+          tools: cfg.tools,
+        }
+      }));
+    };
+
+    liveWs.onmessage = async (ev) => {
+      let msg = null;
+      try {
+        const raw = typeof ev.data === 'string' ? ev.data : await ev.data.text();
+        msg = JSON.parse(raw);
+      } catch { return; }
+
+      if (msg.setupComplete) {
+        liveCallStatus.textContent = `📞 자비스 통화 중 · 00:00 (이달 ${liveMonthlyMin}분)`;
+        const micSrc = liveRecCtx.createMediaStreamSource(liveMicStream);
+        liveProcessor = liveRecCtx.createScriptProcessor(4096, 1, 1);
+        liveProcessor.onaudioprocess = (e) => {
+          if (!liveActive || !liveWs || liveWs.readyState !== WebSocket.OPEN) return;
+          const { b64, rms } = downsampleTo16kBase64(e.inputBuffer.getChannelData(0), liveRecCtx.sampleRate);
+          if (rms > 0.015) liveLastVoiceAt = Date.now();
+          liveWs.send(JSON.stringify({
+            realtimeInput: { mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: b64 }] }
+          }));
+        };
+        micSrc.connect(liveProcessor);
+        liveProcessor.connect(liveRecCtx.destination);
+        return;
+      }
+
+      if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls)) {
+        liveLastVoiceAt = Date.now();
+        const responses = [];
+        for (const fc of msg.toolCall.functionCalls) {
+          const toolLabel = { search_nas: '도면/NAS 검색', search_calls: '통화 기록 검색', get_calendar_and_todos: '일정/할일 조회', add_todo: '할 일 등록', read_slack: '슬랙 조회', read_mail: '메일 조회', ask_hermes: '헤르메스 심층 분석' }[fc.name] || fc.name;
+          liveCallStatus.textContent = `🔍 ${toolLabel} 중...`;
+          try {
+            const tr = await fetch('/api/live/tool', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: fc.name, args: fc.args || {} }),
+            });
+            const td = await tr.json();
+            responses.push({ id: fc.id, name: fc.name, response: { result: td.result || '결과 없음' } });
+          } catch (te) {
+            responses.push({ id: fc.id, name: fc.name, response: { error: te.message } });
+          }
+        }
+        if (liveWs && liveWs.readyState === WebSocket.OPEN) {
+          liveWs.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+        }
+        return;
+      }
+
+      const sc = msg.serverContent;
+      if (!sc) return;
+      if (sc.interrupted) {
+        liveStopAllPlayback();
+        return;
+      }
+      if (sc.inputTranscription && sc.inputTranscription.text) {
+        liveLastVoiceAt = Date.now();
+        liveCallStatus.textContent = '🎤 듣는 중... (말 끝나면 0.5초 뒤 바로 대답)';
+        liveUserText += sc.inputTranscription.text;
+        if (!liveUserBubble) liveUserBubble = appendMsg(jarvisMsgs, 'user', '📞 ' + liveUserText);
+        else { liveUserBubble.textContent = '📞 ' + liveUserText; jarvisMsgs.scrollTop = jarvisMsgs.scrollHeight; }
+      }
+      if (sc.outputTranscription && sc.outputTranscription.text) {
+        liveLastVoiceAt = Date.now();
+        liveCallStatus.textContent = '🔊 자비스가 말하는 중...';
+        liveAiText += sc.outputTranscription.text;
+        if (!liveAiBubble) liveAiBubble = appendMsg(jarvisMsgs, 'assistant', '📞 ' + liveAiText);
+        else { liveAiBubble.textContent = '📞 ' + liveAiText; jarvisMsgs.scrollTop = jarvisMsgs.scrollHeight; }
+      }
+      if (sc.modelTurn && Array.isArray(sc.modelTurn.parts)) {
+        for (const p of sc.modelTurn.parts) {
+          if (p.inlineData && p.inlineData.data) {
+            liveLastVoiceAt = Date.now();
+            liveCallStatus.textContent = '🔊 자비스가 말하는 중...';
+            livePlayPcm24k(p.inlineData.data);
+          }
+        }
+      }
+      if (sc.turnComplete) {
+        liveFlushTurnToHistory();
+        if (window.__liveHangupAfterTurn) {
+          window.__liveHangupAfterTurn = false;
+          setTimeout(() => { if (liveActive && liveActiveSources.length === 0) stopJarvisLiveCall(); }, 800);
+        }
+      }
+    };
+
+    liveWs.onerror = () => { showToast('❌ 실시간 전화 연결 오류'); stopJarvisLiveCall(); };
+    liveWs.onclose = () => { if (liveActive) stopJarvisLiveCall(); };
+
+    liveTimerId = setInterval(() => {
+      if (!liveActive) return;
+      const sec = Math.floor((Date.now() - liveStartAt) / 1000);
+      const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+      const ss = String(sec % 60).padStart(2, '0');
+      if (!liveCallStatus.textContent.startsWith('🔍')) {
+        liveCallStatus.textContent = `📞 자비스 통화 중 · ${mm}:${ss} (이달 ${liveMonthlyMin}분)`;
+      }
+      // Cost-saving: auto hangup after 20s of total silence (when AI is not speaking)
+      if (liveActiveSources.length === 0 && (Date.now() - liveLastVoiceAt) > 20000) {
+        showToast('💤 20초 무음 감지 → 비용 절약을 위해 통화를 자동 종료했습니다.');
+        stopJarvisLiveCall();
+      }
+    }, 1000);
+  } catch (e) {
+    showToast('❌ 전화 연결 실패: ' + e.message);
+    stopJarvisLiveCall();
+  }
+}
+
+function stopJarvisLiveCall() {
+  if (!liveActive && !liveWs) return;
+  const elapsedSec = liveStartAt ? Math.max(1, Math.round((Date.now() - liveStartAt) / 1000)) : 0;
+  liveActive = false;
+  if (liveTimerId) { clearInterval(liveTimerId); liveTimerId = null; }
+  liveFlushTurnToHistory();
+  liveStopAllPlayback();
+  if (liveProcessor) { try { liveProcessor.disconnect(); } catch {} liveProcessor = null; }
+  if (liveMicStream) { liveMicStream.getTracks().forEach(t => t.stop()); liveMicStream = null; }
+  if (liveRecCtx) { try { liveRecCtx.close(); } catch {} liveRecCtx = null; }
+  if (livePlayCtx) { try { livePlayCtx.close(); } catch {} livePlayCtx = null; }
+  if (liveWs) { try { liveWs.close(); } catch {} liveWs = null; }
+  liveCallBanner.classList.add('hidden');
+  jarvisLiveCallBtn.classList.remove('recording');
+  if (window.AndroidBridge && window.AndroidBridge.setEarpieceMode) {
+    try { window.AndroidBridge.setEarpieceMode(false); } catch {}
+  }
+  if (elapsedSec > 0) {
+    fetch('/api/live/usage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seconds: elapsedSec }) }).catch(() => {});
+  }
+}
+
+jarvisLiveCallBtn.addEventListener('click', () => {
+  if (liveActive) stopJarvisLiveCall();
+  else startJarvisLiveCall(false);
+});
+document.getElementById('liveCallHangupBtn').addEventListener('click', stopJarvisLiveCall);
+
 window.onProximityVoice = (isNear) => {
   const isClaudeChat = document.getElementById('view-claude').classList.contains('active') && selectedClaudeSession;
-  const ctrl = isClaudeChat ? micControllers['claudeMic'] : micControllers['jarvisMic'];
-  if (!ctrl) return;
+  if (isClaudeChat) {
+    const ctrl = micControllers['claudeMic'];
+    if (!ctrl) return;
+    if (isNear) ctrl.startRec(true);
+    else ctrl.stopRec(true);
+    return;
+  }
   if (isNear) {
-    // Switch to Jarvis tab if on Calls/Report tab so voice goes straight to Jarvis
-    if (!isClaudeChat && !document.getElementById('view-jarvis').classList.contains('active')) {
+    window.__liveHangupAfterTurn = false;
+    if (!document.getElementById('view-jarvis').classList.contains('active')) {
       document.querySelector('nav button[data-tab="jarvis"]').click();
     }
-    ctrl.startRec(true);
+    startJarvisLiveCall(true); // Instant 0.5s Live Call in earpiece mode!
   } else {
-    ctrl.stopRec(true);
+    // 귀에서 떼더라도 방금 말을 했거나 자비스가 대답 중이면 답변을 끝까지 들려준 뒤 자동 종료!
+    if (window.AndroidBridge && window.AndroidBridge.setEarpieceMode) {
+      try { window.AndroidBridge.setEarpieceMode(false); } catch {}
+    }
+    if (liveActive && (liveUserText.trim() || liveAiText.trim() || liveActiveSources.length > 0)) {
+      window.__liveHangupAfterTurn = true;
+      liveCallStatus.textContent = '🔊 자비스 답변 완료 후 자동 종료...';
+      setTimeout(() => { if (window.__liveHangupAfterTurn && liveActive && liveActiveSources.length === 0) stopJarvisLiveCall(); }, 6000);
+    } else {
+      stopJarvisLiveCall();
+    }
   }
 };
 
@@ -1395,6 +1731,7 @@ async function loadGlossaryChips() {
           body: JSON.stringify({ wrong: w }),
         });
         loadGlossaryChips();
+
       });
       wrap.appendChild(chip);
     }
@@ -1424,9 +1761,477 @@ document.getElementById('glossSaveBtn').addEventListener('click', async () => {
   document.getElementById('glossRightInput').value = '';
   if (data.content) showCallContent(currentCallFileName, data.content);
   loadGlossaryChips();
+
   showToast(`✅ "${wrong}" → "${right}" (${data.replacedCount || 0}건 즉시 수정 + 사전에 학습됨!)`);
 });
 loadGlossaryChips();
+
+// 1) Deep Full-Text Transcript Search (0 API cost, jumps directly to timestamp!)
+async function runDeepCallSearch() {
+  const q = document.getElementById('callSearchInput').value.trim();
+  if (!q) { renderCallTimeline(''); return; }
+  callListPane.innerHTML = `<div class="msg system">🔍 "${escapeHtml(q)}" 전체 통화 내용 검색 중...</div>`;
+  try {
+    const res = await fetch('/api/call/search?q=' + encodeURIComponent(q));
+    const data = await res.json();
+    const results = data.results || [];
+    callListPane.innerHTML = '';
+    if (!results.length) {
+      callListPane.innerHTML = `<div class="msg system">"${escapeHtml(q)}" 내용이 들어간 분석 통화가 없습니다.</div>`;
+      return;
+    }
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'font-size:12px;font-weight:700;color:var(--accent);padding:6px 4px;';
+    hdr.textContent = `🔍 "${q}" 본문 검색 결과 (${results.length}건)`;
+    callListPane.appendChild(hdr);
+    for (const r of results) {
+      const info = parseCallDisplay(r.name, r.mtime);
+      const card = document.createElement('div');
+      card.className = 'card';
+      const snippets = (r.matches || []).map(m => {
+        const tsBadge = m.sec >= 0
+          ? `<button type="button" class="search-ts-btn" data-sec="${m.sec}" style="background:rgba(56,189,248,0.2);color:#38bdf8;border:1px solid rgba(56,189,248,0.4);border-radius:5px;padding:1px 5px;font-size:11px;font-weight:700;margin-right:5px;cursor:pointer;">▶ ${escapeHtml(m.ts.slice(1,-1))}</button>`
+          : '';
+        return `<div style="margin-top:4px;font-size:12px;color:#cbd5e1;line-height:1.4;">${tsBadge}${escapeHtml(m.text)}</div>`;
+      }).join('');
+      card.innerHTML = `<div class="card-top"><div class="card-title">${escapeHtml(info.cleanName)}</div><span class="badge idle">${formatDateGroup(info.tsMs)}</span></div>${snippets}`;
+      card.addEventListener('click', (e) => {
+        const tsBtn = e.target.closest('.search-ts-btn');
+        const jumpSec = tsBtn ? Number(tsBtn.dataset.sec || -1) : -1;
+        openCallFile(r.name).then(() => {
+          if (jumpSec >= 0) {
+            const audioEl = document.getElementById('callAudioPlayer');
+            if (audioEl) {
+              const sec = Math.max(0, jumpSec - 1);
+              const go = () => { try { audioEl.currentTime = sec; } catch {} audioEl.play().catch(() => {}); };
+              if (audioEl.readyState >= 1) go();
+              else audioEl.addEventListener('loadedmetadata', go, { once: true });
+            }
+          }
+        });
+      });
+      callListPane.appendChild(card);
+    }
+  } catch (e) {
+    callListPane.innerHTML = `<div class="msg system">검색 오류: ${escapeHtml(e.message)}</div>`;
+  }
+}
+document.getElementById('deepCallSearchBtn').addEventListener('click', runDeepCallSearch);
+
+// 2) Contact Mini-CRM Card
+document.getElementById('openCrmBtn').addEventListener('click', async () => {
+  const crmBox = document.getElementById('callCrmBox');
+  if (!crmBox.classList.contains('hidden')) { crmBox.classList.add('hidden'); return; }
+  const contact = parseCallDisplay(currentCallFileName, 0).cleanName;
+  crmBox.classList.remove('hidden');
+  crmBox.innerHTML = `👤 "${escapeHtml(contact)}" 누적 이력 불러오는 중...`;
+  try {
+    const res = await fetch('/api/call/crm?contact=' + encodeURIComponent(contact));
+    const data = await res.json();
+    const todoHtml = (data.todos || []).length
+      ? `<div style="margin-top:8px;"><strong style="color:#fbbf24;">📌 진행 중 할 일 (${data.todos.length}건)</strong><ul style="margin:4px 0 0 16px;">` + data.todos.map(t => `<li>${escapeHtml(t.text)}</li>`).join('') + '</ul></div>'
+      : '';
+    const callsHtml = (data.calls || []).map(c => {
+      const info = parseCallDisplay(c.name, c.mtime);
+      return `<div style="margin-top:8px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.2);"><a href="#" class="crm-call-link" data-name="${escapeHtml(c.name)}" style="color:var(--accent);font-weight:600;text-decoration:none;">📞 ${escapeHtml(formatDateGroup(info.tsMs))} ${escapeHtml(formatTimeOnly(info.tsMs))}</a><div style="color:#cbd5e1;margin-top:3px;white-space:pre-line;">${escapeHtml(c.summary)}</div></div>`;
+    }).join('');
+    crmBox.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="color:var(--accent);font-size:13.5px;">👤 ${escapeHtml(contact)} 미니 CRM (분석 통화 ${data.callCount || 0}건)</strong><button type="button" onclick="document.getElementById('callCrmBox').classList.add('hidden')" style="padding:2px 7px;font-size:11px;">닫기</button></div>${todoHtml}${callsHtml}`;
+    crmBox.querySelectorAll('.crm-call-link').forEach(a => {
+      a.addEventListener('click', (e) => { e.preventDefault(); crmBox.classList.add('hidden'); openCallFile(a.dataset.name); });
+    });
+  } catch (e) {
+    crmBox.innerHTML = '이력 불러오기 실패: ' + escapeHtml(e.message);
+  }
+});
+
+// 3) Face-to-Face & Zoom Meeting Recorder (Dual-Audio Mixer + Zoom Active-Speaker Watcher)
+let meetingRecorder = null;
+let meetingChunks = [];
+let meetingStreams = [];
+let meetingAudioCtx = null;
+let meetingTimerId = null;
+let meetingStartAt = 0;
+let meetingWasZoom = false;
+let meetingNativeActive = false;
+let meetingNativePollId = null;
+let meetingMeterRaf = null;
+let meetingDeviceChangeHandler = null;
+let meetingAudioNodes = []; // Strong refs to prevent Chrome V8 GC from killing AudioNodes mid-meeting!
+const meetingRecBox = document.getElementById('meetingRecBox');
+const meetingRecActionBtn = document.getElementById('meetingRecActionBtn');
+const meetingMicSelect = document.getElementById('meetingMicSelect');
+const meetingAudioMeters = document.getElementById('meetingAudioMeters');
+const meterSysBar = document.getElementById('meterSysBar');
+const meterMicBar = document.getElementById('meterMicBar');
+const meterMicLabel = document.getElementById('meterMicLabel');
+
+async function refreshMeetingMicList() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const mics = devs.filter(d => d.kind === 'audioinput');
+    const prev = meetingMicSelect.value;
+    meetingMicSelect.innerHTML = '<option value="">🎤 기본 마이크 (자동)</option>' +
+      mics.map((m, i) => `<option value="${m.deviceId}">${(m.label || ('마이크 ' + (i + 1))).slice(0, 32)}</option>`).join('');
+    if (prev && mics.some(m => m.deviceId === prev)) meetingMicSelect.value = prev;
+  } catch {}
+}
+
+function startMeetingMeters(sysAnalyser, micAnalyser) {
+  meetingAudioMeters.classList.remove('hidden');
+  const sysBuf = sysAnalyser ? new Uint8Array(sysAnalyser.fftSize) : null;
+  const micBuf = micAnalyser ? new Uint8Array(micAnalyser.fftSize) : null;
+  const calcPct = (analyser, buf) => {
+    if (!analyser || !buf) return 0;
+    analyser.getByteTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+    return Math.min(100, Math.round(Math.sqrt(sum / buf.length) * 320));
+  };
+  const tick = () => {
+    meterSysBar.style.width = calcPct(sysAnalyser, sysBuf) + '%';
+    meterMicBar.style.width = calcPct(micAnalyser, micBuf) + '%';
+    meetingMeterRaf = requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+function stopMeetingMeters() {
+  if (meetingMeterRaf) { cancelAnimationFrame(meetingMeterRaf); meetingMeterRaf = null; }
+  meetingAudioMeters.classList.add('hidden');
+  meterSysBar.style.width = '0%';
+  meterMicBar.style.width = '0%';
+}
+
+document.getElementById('meetingRecToggleBtn').addEventListener('click', () => {
+  meetingRecBox.classList.toggle('hidden');
+  if (!meetingRecBox.classList.contains('hidden')) refreshMeetingMicList();
+});
+meetingRecActionBtn.addEventListener('click', async () => {
+  if (meetingNativeActive) {
+    if (meetingNativePollId) { clearInterval(meetingNativePollId); meetingNativePollId = null; }
+    meetingRecActionBtn.disabled = true;
+    meetingRecActionBtn.textContent = '⏳ 파일 병합·저장 중...';
+    try {
+      const notes = document.getElementById('meetingNotesInput').value.trim();
+      const participants = document.getElementById('meetingParticipantsInput').value.trim();
+      const res = await fetch('/api/meeting/native/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ notes, participants }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '저장 실패');
+      showToast(`✅ 원클릭 녹화 저장 완료 (${data.sizeMB}MB${data.hasVideo ? ', 영상+음성' : ', 고음질 음성'})! 안티그래비티에게 "방금 줌미팅 정리해줘"라고 해주세요.`);
+      document.getElementById('meetingTitleInput').value = '';
+      document.getElementById('meetingNotesInput').value = '';
+    } catch (e) {
+      showToast('❌ 저장 오류: ' + e.message);
+    } finally {
+      meetingNativeActive = false;
+      stopMeetingMeters();
+      meetingRecActionBtn.disabled = false;
+      meetingRecActionBtn.textContent = '🔴 녹음 시작';
+    }
+    return;
+  }
+  if (meetingRecorder && meetingRecorder.state === 'recording') {
+    if (meetingTimerId) { clearInterval(meetingTimerId); meetingTimerId = null; }
+    meetingRecorder.stop();
+    meetingRecActionBtn.disabled = true;
+    meetingRecActionBtn.textContent = '⏳ AI 회의록 생성 중...';
+    return;
+  }
+  const mode = document.getElementById('meetingModeSelect').value;
+  if (mode === 'native_zoom') {
+    try {
+      const title = document.getElementById('meetingTitleInput').value.trim() || '줌미팅';
+      meetingRecActionBtn.disabled = true;
+      meetingRecActionBtn.textContent = '⏳ 녹화 준비 중...';
+      const res = await fetch('/api/meeting/native/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, video: true }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '원클릭 녹화 시작 실패');
+      meetingNativeActive = true;
+      meetingAudioMeters.classList.remove('hidden');
+      meterMicLabel.textContent = '🎤 내 마이크 (WASAPI)';
+      meetingRecActionBtn.disabled = false;
+      meetingRecActionBtn.textContent = '⏹ 00:00 종료·저장';
+      showToast('⚡ 팝업·체크박스 없이 PC소리+내마이크 원클릭 녹화 시작! (안 끊김)');
+      meetingNativePollId = setInterval(async () => {
+        try {
+          const sr = await fetch('/api/meeting/native/status');
+          const sd = await sr.json();
+          if (!sd.recording) return;
+          const mm = String(Math.floor((sd.elapsedSec || 0) / 60)).padStart(2, '0');
+          const ss = String((sd.elapsedSec || 0) % 60).padStart(2, '0');
+          meetingRecActionBtn.textContent = `⏹ ${mm}:${ss} 종료·저장`;
+          meterSysBar.style.width = Math.min(100, sd.sys || 0) + '%';
+          meterMicBar.style.width = Math.min(100, sd.mic || 0) + '%';
+        } catch {}
+      }, 350);
+    } catch (e) {
+      meetingNativeActive = false;
+      meetingRecActionBtn.disabled = false;
+      meetingRecActionBtn.textContent = '🔴 녹음 시작';
+      showToast('❌ ' + e.message);
+    }
+    return;
+  }
+  meetingWasZoom = (mode === 'zoom' || mode === 'zoom_video');
+  const isZoomVideoSave = (mode === 'zoom_video');
+  const selectedMicId = meetingMicSelect.value || '';
+  const buildMicConstraint = () => ({
+    audio: Object.assign(
+      { echoCancellation: false, noiseSuppression: false, autoGainControl: true },
+      selectedMicId ? { deviceId: { exact: selectedMicId } } : {}
+    )
+  });
+  try {
+    meetingStreams = [];
+    let recordStream = null;
+    let sysAnalyser = null;
+    let micAnalyser = null;
+    if (meetingWasZoom) {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        throw new Error('이 브라우저는 시스템 소리 캡처를 지원하지 않습니다. PC Chrome/Edge에서 실행해 주세요.');
+      }
+      const sysStream = await navigator.mediaDevices.getDisplayMedia({
+        video: isZoomVideoSave ? { frameRate: { ideal: 5, max: 10 }, width: { ideal: 1280 } } : true,
+        audio: { suppressLocalAudioPlayback: false },
+        systemAudio: 'include',
+        preferCurrentTab: false,
+      });
+      meetingStreams.push(sysStream);
+      const sysAudioTracks = sysStream.getAudioTracks();
+      if (!sysAudioTracks.length) {
+        sysStream.getTracks().forEach(t => t.stop());
+        throw new Error('⚠️ [시스템 오디오 공유]가 체크되지 않아 녹화를 중단했습니다! 다시 눌러 체크 후 시작해 주세요.');
+      }
+      let micStream = null;
+      let micErr = '';
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia(buildMicConstraint());
+        meetingStreams.push(micStream);
+        refreshMeetingMicList();
+      } catch (me) {
+        micErr = me.message || String(me);
+      }
+      meetingAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (meetingAudioCtx.state === 'suspended') { try { await meetingAudioCtx.resume(); } catch {} }
+      meetingAudioCtx.onstatechange = () => {
+        if (meetingAudioCtx && meetingAudioCtx.state === 'suspended' && meetingRecorder && meetingRecorder.state === 'recording') {
+          meetingAudioCtx.resume().catch(() => {});
+        }
+      };
+      meetingAudioNodes = [];
+      const dest = meetingAudioCtx.createMediaStreamDestination();
+      const sysOnlyStream = new MediaStream(sysAudioTracks);
+      const sysSrc = meetingAudioCtx.createMediaStreamSource(sysOnlyStream);
+      sysAnalyser = meetingAudioCtx.createAnalyser(); sysAnalyser.fftSize = 256;
+      sysSrc.connect(sysAnalyser);
+      sysSrc.connect(dest);
+      // Keep-alive ultra-quiet oscillator so Chrome never suspends AudioContext/Opus during long meetings
+      const keepOsc = meetingAudioCtx.createOscillator();
+      const keepGain = meetingAudioCtx.createGain();
+      keepGain.gain.value = 0.00001;
+      keepOsc.connect(keepGain);
+      keepGain.connect(dest);
+      keepOsc.start();
+      meetingAudioNodes.push(dest, sysOnlyStream, sysSrc, sysAnalyser, keepOsc, keepGain);
+
+      let micGain = null;
+      const attachMic = (ms) => {
+        if (!ms || !ms.getAudioTracks().length || !meetingAudioCtx) return;
+        const mSrc = meetingAudioCtx.createMediaStreamSource(ms);
+        micGain = meetingAudioCtx.createGain();
+        micGain.gain.value = 1.4;
+        micAnalyser = meetingAudioCtx.createAnalyser(); micAnalyser.fftSize = 256;
+        mSrc.connect(micGain);
+        micGain.connect(micAnalyser);
+        micGain.connect(dest);
+        meetingAudioNodes.push(mSrc, micGain, micAnalyser, ms);
+        const label = (ms.getAudioTracks()[0].label || '내 마이크').slice(0, 16);
+        meterMicLabel.textContent = '🎤 ' + label;
+      };
+      if (micStream && micStream.getAudioTracks().length) {
+        attachMic(micStream);
+      } else {
+        meterMicLabel.textContent = '⚠️ 마이크 없음';
+        showToast('⚠️ 내 마이크 연결 실패 (' + (micErr || '권한/장치 확인') + ') — 상대방 소리만 녹음됩니다!');
+      }
+
+      // 블루투스/줌 오디오 전환 시 마이크 트랙이 끊기면 자동 재연결
+      meetingDeviceChangeHandler = async () => {
+        if (!meetingRecorder || meetingRecorder.state !== 'recording' || !meetingAudioCtx) return;
+        if (meetingAudioCtx.state === 'suspended') { try { await meetingAudioCtx.resume(); } catch {} }
+        const curTrack = micStream && micStream.getAudioTracks()[0];
+        if (!curTrack || curTrack.readyState !== 'live' || curTrack.muted) {
+          try {
+            const newMic = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true }
+            });
+            micStream = newMic;
+            meetingStreams.push(newMic);
+            attachMic(newMic);
+            showToast('🔄 오디오 장치 변경 감지 → 내 마이크 자동 재연결됨');
+          } catch {}
+        }
+      };
+      navigator.mediaDevices.addEventListener('devicechange', meetingDeviceChangeHandler);
+
+      if (isZoomVideoSave) {
+        const tracks = [...sysStream.getVideoTracks(), ...dest.stream.getAudioTracks()];
+        recordStream = new MediaStream(tracks);
+      } else {
+        recordStream = dest.stream;
+      }
+      fetch('/api/meeting/zoom-watch/start', { method: 'POST' }).catch(() => {});
+    } else {
+      const micStream = await navigator.mediaDevices.getUserMedia(buildMicConstraint());
+      meetingStreams.push(micStream);
+      recordStream = micStream;
+      refreshMeetingMicList();
+      try {
+        meetingAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        micAnalyser = meetingAudioCtx.createAnalyser(); micAnalyser.fftSize = 256;
+        meetingAudioCtx.createMediaStreamSource(micStream).connect(micAnalyser);
+        meterMicLabel.textContent = '🎤 ' + (micStream.getAudioTracks()[0].label || '내 마이크').slice(0, 16);
+      } catch {}
+    }
+
+    startMeetingMeters(sysAnalyser, micAnalyser);
+
+    meetingChunks = [];
+    const mimeOpt = isZoomVideoSave
+      ? (MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus') ? 'video/webm;codecs=vp9,opus' : 'video/webm')
+      : (MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm');
+    meetingRecorder = new MediaRecorder(recordStream, isZoomVideoSave
+      ? { mimeType: mimeOpt, videoBitsPerSecond: 450000, audioBitsPerSecond: 48000 }
+      : { mimeType: mimeOpt, audioBitsPerSecond: 48000 });
+    meetingRecorder.ondataavailable = (e) => { if (e.data && e.data.size) meetingChunks.push(e.data); };
+    meetingRecorder.onstop = async () => {
+      stopMeetingMeters();
+      if (meetingDeviceChangeHandler && navigator.mediaDevices) {
+        navigator.mediaDevices.removeEventListener('devicechange', meetingDeviceChangeHandler);
+        meetingDeviceChangeHandler = null;
+      }
+      meetingStreams.forEach(s => s.getTracks().forEach(t => t.stop()));
+      meetingStreams = [];
+      meetingAudioNodes = [];
+      if (meetingAudioCtx) { try { meetingAudioCtx.close(); } catch {} meetingAudioCtx = null; }
+
+      let zoomSpeakers = '';
+      if (meetingWasZoom) {
+        try {
+          const sr = await fetch('/api/meeting/zoom-watch/stop', { method: 'POST' });
+          const sd = await sr.json();
+          zoomSpeakers = sd.timeline || '';
+        } catch {}
+      }
+
+      const blob = new Blob(meetingChunks, { type: isZoomVideoSave ? 'video/webm' : 'audio/webm' });
+      const title = document.getElementById('meetingTitleInput').value.trim() || (meetingWasZoom ? '줌미팅' : '현장미팅');
+      const notes = document.getElementById('meetingNotesInput').value.trim();
+      const participants = document.getElementById('meetingParticipantsInput').value.trim();
+      const toB64 = (s) => s ? btoa(unescape(encodeURIComponent(s))) : '';
+      try {
+        const endpoint = isZoomVideoSave ? '/api/meeting/save-raw' : '/api/meeting/analyze';
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'X-Meeting-Title': encodeURIComponent(title),
+            'X-Meeting-Notes': toB64(notes),
+            'X-Meeting-Participants': toB64(participants),
+            'X-Zoom-Speakers': toB64(zoomSpeakers),
+            'X-Has-Video': isZoomVideoSave ? '1' : '0',
+          },
+          body: blob,
+        });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || '실패');
+        document.getElementById('meetingTitleInput').value = '';
+        document.getElementById('meetingNotesInput').value = '';
+        document.getElementById('meetingParticipantsInput').value = '';
+        meetingRecBox.classList.add('hidden');
+        if (isZoomVideoSave) {
+          callStatusBar.textContent = `🎬 저장 완료 (${data.sizeMB}MB): ${data.folder} — 안티그래비티에게 분석 요청하세요!`;
+          showToast(`🎬 화면+음성 저장 완료 (${data.sizeMB}MB)! 안티그래비티에게 "방금 회의 분석해 줘" 하세요.`);
+        } else {
+          showToast(`✅ 회의록 생성 완료: ${data.fileName}`);
+          await loadCallList();
+          showCallContent(data.fileName, data.content || '');
+        }
+      } catch (e) {
+        showToast('❌ 회의록 오류: ' + e.message);
+      } finally {
+        meetingRecActionBtn.disabled = false;
+        meetingRecActionBtn.textContent = '🔴 녹음 시작';
+      }
+    };
+    meetingRecorder.start(2000);
+    meetingStartAt = Date.now();
+    meetingTimerId = setInterval(() => {
+      const sec = Math.floor((Date.now() - meetingStartAt) / 1000);
+      const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+      const ss = String(sec % 60).padStart(2, '0');
+      meetingRecActionBtn.textContent = `⏹ ${mm}:${ss} 종료·${isZoomVideoSave ? '저장' : '회의록'}`;
+    }, 1000);
+    meetingRecActionBtn.textContent = `⏹ 00:00 종료·${isZoomVideoSave ? '저장' : '회의록'}`;
+    showToast(isZoomVideoSave ? '🎬 줌 화면+음성 녹화 & 화자 감지 시작! (API 0원)' : (meetingWasZoom ? '💻 줌 상대방+내 마이크 동시 녹음 시작!' : '🎙️ 회의 녹음 시작!'));
+  } catch (e) {
+    meetingStreams.forEach(s => s.getTracks().forEach(t => t.stop()));
+    meetingStreams = [];
+    showToast('❌ ' + e.message);
+  }
+});
+
+// 4) Vision Photo/PDF Attach + Android Share Target Handler
+async function sendVisionToJarvis(base64, mimeType, fileName, customPrompt) {
+  switchTab('jarvis');
+  appendMsg(jarvisMsgs, 'user', `📷 [${fileName || '공유 파일'}] ${customPrompt || '내용 분석 및 핵심 정리해 줘'}`);
+  const wait = appendMsg(jarvisMsgs, 'system', '🔍 이미지/문서 분석 중...');
+  try {
+    const res = await fetch('/api/vision/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64, mimeType, fileName, prompt: customPrompt || '' }),
+    });
+    const data = await res.json();
+    wait.remove();
+    if (!data.ok) throw new Error(data.error || '분석 실패');
+    appendMsg(jarvisMsgs, 'bot', data.reply, true);
+  } catch (e) {
+    wait.textContent = '❌ 분석 오류: ' + e.message;
+  }
+}
+window.onSharedMedia = (b64, mime, name, text) => {
+  if (b64) sendVisionToJarvis(b64, mime, name, text);
+  else if (text) {
+    switchTab('jarvis');
+    jarvisInput.value = text;
+    jarvisSend.click();
+  }
+};
+const jarvisPhotoInput = document.getElementById('jarvisPhotoInput');
+document.getElementById('jarvisPhotoBtn').addEventListener('click', () => jarvisPhotoInput.click());
+jarvisPhotoInput.addEventListener('change', () => {
+  const file = jarvisPhotoInput.files[0];
+  if (!file) return;
+  jarvisPhotoInput.value = '';
+  const promptTxt = jarvisInput.value.trim();
+  jarvisInput.value = '';
+  const reader = new FileReader();
+  reader.onload = () => {
+    const dataUrl = String(reader.result || '');
+    const b64 = dataUrl.split(',')[1] || '';
+    sendVisionToJarvis(b64, file.type || 'image/jpeg', file.name, promptTxt);
+  };
+  reader.readAsDataURL(file);
+});
 
 document.getElementById('uploadCallBtn').addEventListener('click', () => callFileInput.click());
 callFileInput.addEventListener('change', async () => {
