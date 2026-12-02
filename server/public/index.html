@@ -308,18 +308,38 @@
     }
     .cal-cell:hover { border-color: var(--accent); }
     .cal-cell.other { opacity: 0.35; }
-    .cal-cell.today { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .cal-cell.today { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: rgba(56,189,248,0.06); }
+    .cal-cell.today .cal-day-num {
+      display: inline-block; background: var(--accent); color: #061224;
+      border-radius: 999px; padding: 1px 6px; font-weight: 800;
+    }
     .cal-cell.selected { background: #162242; border-color: #818cf8; }
+    .cal-day-hdr { display: flex; align-items: center; justify-content: space-between; gap: 2px; }
     .cal-day-num { font-size: 12px; font-weight: 700; color: #cbd5e1; }
+    .cal-day-cnt { font-size: 9.5px; font-weight: 700; color: #38bdf8; background: rgba(56,189,248,0.16); padding: 0 4px; border-radius: 6px; }
     .cal-chip {
       font-size: 11px; line-height: 1.35; padding: 3px 6px; border-radius: 6px;
       background: rgba(56,189,248,0.18); color: #bae6fd;
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
       overflow: hidden; word-break: break-word;
     }
+    .cal-modal-backdrop {
+      position: fixed; inset: 0; background: rgba(4,7,17,0.72); z-index: 950;
+      display: flex; align-items: flex-end; justify-content: center; padding: 12px;
+    }
+    @media (min-width: 640px) {
+      .cal-modal-backdrop { align-items: center; }
+    }
+    .cal-modal-sheet {
+      width: 100%; max-width: 520px; max-height: 80vh; overflow-y: auto;
+      background: var(--panel); border: 1px solid var(--accent); border-radius: 16px;
+      padding: 14px; box-shadow: 0 16px 40px rgba(0,0,0,0.65);
+    }
     @media (max-width: 959px) {
-      .cal-cell { min-height: 54px; padding: 4px; }
-      .cal-chip { font-size: 9.5px; padding: 1px 3px; }
+      .cal-grid { gap: 3px; }
+      .cal-cell { min-height: 58px; padding: 4px 3px; border-radius: 8px; }
+      .cal-day-num { font-size: 11px; }
+      .cal-chip { font-size: 9.5px; padding: 1px 3px; display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; -webkit-line-clamp: unset; }
     }
   </style>
 </head>
@@ -486,6 +506,7 @@
       <div class="toolbar">
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
           <button class="btn-accent" id="subReportBtn">📊 펄스</button>
+          <button id="subCallRevBtn">📋 통화결산</button>
           <button id="subTodoBtn">✅ 할 일</button>
           <button id="subCalBtn">🗓️ 달력</button>
           <button id="subTelosBtn">🎯 목표·맥락</button>
@@ -521,6 +542,7 @@
     <button data-tab="tools"><span class="ico">📅</span><span>리포트·NAS</span></button>
   </nav>
 </div>
+<div id="calDayModal" class="cal-modal-backdrop hidden"></div>
 
 <script>
 let hermesSessionId = localStorage.getItem('jarvis_hermes_sid') || '';
@@ -561,6 +583,14 @@ function escapeHtml(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 }
 
+function inlineFmt(s) {
+  let out = escapeHtml(s);
+  out = out.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  return out;
+}
+
 // Lightweight clean Markdown renderer with protected Windows paths & numbered item splitting
 function renderMarkdown(md) {
   const codeBlocks = [];
@@ -590,14 +620,6 @@ function renderMarkdown(md) {
   const closeLists = () => {
     if (inUl) { html += '</ul>'; inUl = false; }
     if (inTable) { html += '</tbody></table>'; inTable = false; }
-  };
-
-  const inlineFmt = (s) => {
-    let out = escapeHtml(s);
-    out = out.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
-    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-    return out;
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -1651,7 +1673,7 @@ async function loadCallList() {
 
 let savedCallScrollTop = 0;
 
-function showCallContent(name, content) {
+function showCallContent(name, content, itemStatuses = {}) {
   if (!callListPane.classList.contains('hidden')) savedCallScrollTop = callListPane.scrollTop;
   currentCallFileName = String(name || '').replace(/\.md$/, '');
   callListPane.classList.add('hidden');
@@ -1717,13 +1739,17 @@ function showCallContent(name, content) {
     try { registeredSet = new Set(JSON.parse(localStorage.getItem(regKey) || '[]')); } catch {}
     callChecklistItems.innerHTML = '';
     actions.forEach((act) => {
-      const isDone = registeredSet.has(act);
+      const srvSt = itemStatuses[act] || '';
+      const isDone = srvSt === 'added' || registeredSet.has(act);
+      const isSkipped = srvSt === 'skipped';
       const lbl = document.createElement('label');
       lbl.className = 'check-item';
       lbl.dataset.raw = act;
       if (isDone) {
         lbl.style.opacity = '0.6';
         lbl.innerHTML = `<input type="checkbox" disabled /><span><span class="badge idle" style="margin-right:6px;">✅ 등록됨</span>${escapeHtml(act)}</span>`;
+      } else if (isSkipped) {
+        lbl.innerHTML = `<input type="checkbox" /><span><span class="badge" style="background:rgba(148,163,184,0.2);color:#94a3b8;margin-right:6px;">⏭ 패스됨</span>${escapeHtml(act)}</span>`;
       } else {
         lbl.innerHTML = `<input type="checkbox" checked /><span>${escapeHtml(act)}</span>`;
       }
@@ -1745,7 +1771,7 @@ async function openCallFile(name) {
 
   const res = await fetch('/api/call/read?name=' + encodeURIComponent(name));
   const data = await res.json();
-  showCallContent(name, data.content || '');
+  showCallContent(name, data.content || '', data.itemStatuses || {});
 }
 
 document.getElementById('callSearchInput').addEventListener('input', (e) => renderCallTimeline(e.target.value));
@@ -1758,8 +1784,9 @@ document.getElementById('saveSelectedTodosBtn').addEventListener('click', async 
       const cb = l.querySelector('input');
       return cb && !cb.disabled && cb.checked;
     });
-  const checked = selectedLabels.map(l => {
-    let txt = (l.dataset.raw || l.querySelector('span').textContent).trim();
+  const rawItems = selectedLabels.map(l => (l.dataset.raw || l.querySelector('span').textContent).trim());
+  const checked = rawItems.map(raw => {
+    let txt = raw;
     if (siteTag) {
       txt = txt.replace(/^\[[^\]]+\]\s*/, '');
       txt = `[${siteTag}] ${txt}`;
@@ -1770,7 +1797,7 @@ document.getElementById('saveSelectedTodosBtn').addEventListener('click', async 
   const res = await fetch('/api/todos/add', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ items: checked, source: currentCallFileName }),
+    body: JSON.stringify({ items: checked, rawItems, source: currentCallFileName }),
   });
   const data = await res.json();
   if (data.ok) {
@@ -2368,20 +2395,128 @@ callFileInput.addEventListener('change', async () => {
   } catch (e) { callStatusBar.textContent = '❌ 실패: ' + e.message; }
 });
 
-// TAB 4: Pulse / Todos / Calendar / TELOS / NAS / Obsidian
+// TAB 4: Pulse / Call Review / Todos / Calendar / TELOS / NAS / Obsidian
 const toolResult = document.getElementById('toolResult');
 const nasSearchBar = document.getElementById('nasSearchBar');
 const todoAddBar = document.getElementById('todoAddBar');
 const nasMode = document.getElementById('nasMode');
-const subBtns = ['subReportBtn', 'subTodoBtn', 'subCalBtn', 'subTelosBtn', 'subNasBtn', 'subObsBtn'];
+const subBtns = ['subReportBtn', 'subCallRevBtn', 'subTodoBtn', 'subCalBtn', 'subTelosBtn', 'subNasBtn', 'subObsBtn'];
+const calDayModal = document.getElementById('calDayModal');
 
 let calYear = new Date().getFullYear();
 let calMonth = new Date().getMonth(); // 0-indexed
 let calSelectedDate = localDateStr();
+let lastCalByDate = new Map();
 
-async function loadCalendarView() {
+function closeCalDayModal() {
+  if (calDayModal) calDayModal.classList.add('hidden');
+}
+if (calDayModal) {
+  calDayModal.addEventListener('click', (e) => {
+    if (e.target === calDayModal) closeCalDayModal();
+  });
+}
+
+function renderCalDayContent(container, dateStr, onUpdated) {
+  const selTodos = lastCalByDate.get(dateStr) || [];
+  container.innerHTML = '';
+
+  const addRow = document.createElement('div');
+  addRow.style.cssText = 'display:flex; gap:6px; margin-bottom:10px;';
+  addRow.innerHTML = `<input class="cal-quick-inp" placeholder="${dateStr}에 할 일 추가..." style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:13px;outline:none;" /><button class="btn-ok cal-quick-btn">추가</button>`;
+  container.appendChild(addRow);
+  const doQuickAdd = async () => {
+    const v = addRow.querySelector('.cal-quick-inp').value.trim();
+    if (!v) return;
+    await fetch('/api/todos/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [`${v} [기한: ${dateStr}]`] }),
+    });
+    showToast(`✅ ${dateStr} 일정에 추가했습니다!`);
+    await onUpdated();
+  };
+  addRow.querySelector('.cal-quick-btn').addEventListener('click', doQuickAdd);
+  addRow.querySelector('.cal-quick-inp').addEventListener('keydown', e => { if (e.key === 'Enter') doQuickAdd(); });
+
+  if (!selTodos.length) {
+    const p = document.createElement('p');
+    p.style.cssText = 'color:var(--muted); font-size:13px; margin:6px 0;';
+    p.textContent = '이 날짜에 등록된 일정·할 일이 없습니다.';
+    container.appendChild(p);
+    return;
+  }
+  for (const it of selTodos) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 0; border-bottom:1px solid #1e293b;';
+    let cleanTxt = it.text.replace(/\[기한:[^\]]+\]/g, '').replace(/\*\([^)]+\)\*$/g, '').trim();
+    const timePart = it.due && it.due.length > 10 ? `<span style="color:#fbbf24;font-size:11.5px;margin-right:6px;">${escapeHtml(it.due.slice(11))}</span>` : '';
+    if (it.isGCal) {
+      const locPart = it.location ? `<span style="color:var(--muted);font-size:11px;margin-left:6px;">📍 ${escapeHtml(it.location)}</span>` : '';
+      row.innerHTML = `<div style="flex:1;font-size:13.5px;line-height:1.45;"><span class="badge" style="background:rgba(139,92,246,0.22);color:#c4b5fd;margin-right:6px;">📅 구글캘린더</span>${timePart}${escapeHtml(cleanTxt)}${locPart}</div>`;
+      container.appendChild(row);
+      continue;
+    }
+    const lbl = document.createElement('label');
+    lbl.className = 'check-item';
+    lbl.style.flex = '1';
+    lbl.innerHTML = `<input type="checkbox" /><span>${timePart}${escapeHtml(cleanTxt)}</span>`;
+    lbl.querySelector('input').addEventListener('change', async () => {
+      await fetch('/api/todos/complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idx: it.idx }),
+      });
+      showToast('✅ 완료 처리됐습니다!');
+      await onUpdated();
+    });
+    const calBtn = document.createElement('button');
+    calBtn.textContent = '📅';
+    calBtn.style.cssText = 'padding:4px 8px; font-size:13px; flex-shrink:0;';
+    calBtn.addEventListener('click', () => openCalendarLink(it.text));
+    const delBtn = document.createElement('button');
+    delBtn.textContent = '🗑️';
+    delBtn.style.cssText = 'padding:4px 7px; font-size:12px; flex-shrink:0; opacity:0.8;';
+    delBtn.addEventListener('click', async () => {
+      await fetch('/api/todos/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ list: 'active', idx: it.idx }),
+      });
+      showToast('🗑️ 삭제했습니다.');
+      await onUpdated();
+    });
+    row.appendChild(lbl);
+    row.appendChild(calBtn);
+    row.appendChild(delBtn);
+    container.appendChild(row);
+  }
+}
+
+function openCalDayModal(dateStr) {
+  if (!calDayModal) return;
+  const selTodos = lastCalByDate.get(dateStr) || [];
+  const todayMark = dateStr === localDateStr() ? ' <span class="badge" style="background:rgba(56,189,248,0.22);color:#38bdf8;">오늘</span>' : '';
+  calDayModal.innerHTML = `
+    <div class="cal-modal-sheet">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--border);">
+        <strong style="color:var(--accent);font-size:15px;">📌 ${escapeHtml(dateStr)} 일정 (${selTodos.length}건)${todayMark}</strong>
+        <button id="calModalCloseBtn" style="padding:4px 10px;font-size:12.5px;">✕ 닫기</button>
+      </div>
+      <div id="calModalBody"></div>
+    </div>`;
+  calDayModal.querySelector('#calModalCloseBtn').addEventListener('click', closeCalDayModal);
+  const bodyEl = calDayModal.querySelector('#calModalBody');
+  renderCalDayContent(bodyEl, dateStr, async () => {
+    await loadCalendarView({ silent: true });
+    openCalDayModal(dateStr);
+  });
+  calDayModal.classList.remove('hidden');
+}
+
+async function loadCalendarView(opts = {}) {
   setSubTab('subCalBtn');
-  toolResult.innerHTML = '🗓️ 달력 불러오는 중...';
+  if (!opts.silent) toolResult.innerHTML = '🗓️ 달력 불러오는 중...';
   const monthStart = new Date(calYear, calMonth - 1, 1).toISOString();
   const monthEnd = new Date(calYear, calMonth + 2, 0, 23, 59, 59).toISOString();
   const [todoRes, calRes] = await Promise.all([
@@ -2417,6 +2552,7 @@ async function loadCalendarView() {
       location: ev.location || '',
     });
   }
+  lastCalByDate = byDate;
 
   const firstDay = new Date(calYear, calMonth, 1);
   const startDow = firstDay.getDay();
@@ -2441,8 +2577,22 @@ async function loadCalendarView() {
   hdr.querySelector('#calPrevBtn').addEventListener('click', () => { calMonth--; if (calMonth < 0) { calMonth = 11; calYear--; } loadCalendarView(); });
   hdr.querySelector('#calNextBtn').addEventListener('click', () => { calMonth++; if (calMonth > 11) { calMonth = 0; calYear++; } loadCalendarView(); });
   hdr.querySelector('#calTodayBtn').addEventListener('click', () => {
-    const n = new Date(); calYear = n.getFullYear(); calMonth = n.getMonth(); calSelectedDate = todayStr; loadCalendarView();
+    const n = new Date(); calYear = n.getFullYear(); calMonth = n.getMonth(); calSelectedDate = todayStr;
+    loadCalendarView({ silent: true }).then(() => openCalDayModal(todayStr));
   });
+
+  // Inline detailBox below grid (always synced on tap without resetting/flickering the grid!)
+  const detailBox = document.createElement('div');
+  detailBox.style.cssText = 'margin-top:16px; padding-top:12px; border-top:1px solid var(--border);';
+  const updateInlineDetail = (dateStr) => {
+    const selTodos = lastCalByDate.get(dateStr) || [];
+    detailBox.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <strong style="color:var(--accent);">📌 ${dateStr} 일정 (${selTodos.length}건)</strong>
+    </div><div class="inline-cal-body"></div>`;
+    renderCalDayContent(detailBox.querySelector('.inline-cal-body'), dateStr, async () => {
+      await loadCalendarView({ silent: true });
+    });
+  };
 
   // Grid
   const grid = document.createElement('div');
@@ -2474,13 +2624,14 @@ async function loadCalendarView() {
       + (isOther ? ' other' : '')
       + (dateStr === todayStr ? ' today' : '')
       + (dateStr === calSelectedDate ? ' selected' : '');
-
-    const num = document.createElement('div');
-    num.className = 'cal-day-num';
-    num.textContent = day;
-    cell.appendChild(num);
+    cell.dataset.date = dateStr;
 
     const dayTodos = byDate.get(dateStr) || [];
+    const dayHdr = document.createElement('div');
+    dayHdr.className = 'cal-day-hdr';
+    dayHdr.innerHTML = `<span class="cal-day-num">${day}</span>${dayTodos.length ? `<span class="cal-day-cnt">${dayTodos.length}</span>` : ''}`;
+    cell.appendChild(dayHdr);
+
     dayTodos.slice(0, 3).forEach(t => {
       const chip = document.createElement('div');
       chip.className = 'cal-chip';
@@ -2498,89 +2649,193 @@ async function loadCalendarView() {
 
     cell.addEventListener('click', () => {
       calSelectedDate = dateStr;
-      loadCalendarView();
+      grid.querySelectorAll('.cal-cell.selected').forEach(el => el.classList.remove('selected'));
+      cell.classList.add('selected');
+      updateInlineDetail(dateStr);
+      openCalDayModal(dateStr);
     });
     grid.appendChild(cell);
   }
   toolResult.appendChild(grid);
-
-  // Selected date details & quick add
-  const detailBox = document.createElement('div');
-  detailBox.style.cssText = 'margin-top:16px; padding-top:12px; border-top:1px solid var(--border);';
-  const selTodos = byDate.get(calSelectedDate) || [];
-  detailBox.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-    <strong style="color:var(--accent);">📌 ${calSelectedDate} 일정 (${selTodos.length}건)</strong>
-  </div>`;
-
-  const addRow = document.createElement('div');
-  addRow.style.cssText = 'display:flex; gap:6px; margin-bottom:10px;';
-  addRow.innerHTML = `<input id="calQuickInput" placeholder="${calSelectedDate}에 할 일 추가..." style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:13px;outline:none;" /><button class="btn-ok" id="calQuickAddBtn">추가</button>`;
-  detailBox.appendChild(addRow);
-  const doQuickAdd = async () => {
-    const v = addRow.querySelector('#calQuickInput').value.trim();
-    if (!v) return;
-    await fetch('/api/todos/add', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: [`${v} [기한: ${calSelectedDate}]`] }),
-    });
-    showToast(`✅ ${calSelectedDate} 일정에 추가했습니다!`);
-    loadCalendarView();
-  };
-  addRow.querySelector('#calQuickAddBtn').addEventListener('click', doQuickAdd);
-  addRow.querySelector('#calQuickInput').addEventListener('keydown', e => { if (e.key === 'Enter') doQuickAdd(); });
-
-  if (!selTodos.length) {
-    const p = document.createElement('p');
-    p.style.cssText = 'color:var(--muted); font-size:13px;';
-    p.textContent = '이 날짜에 등록된 할 일이 없습니다.';
-    detailBox.appendChild(p);
-  } else {
-    for (const it of selTodos) {
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px solid #1e293b;';
-      let cleanTxt = it.text.replace(/\[기한:[^\]]+\]/g, '').replace(/\*\([^)]+\)\*$/g, '').trim();
-      const timePart = it.due && it.due.length > 10 ? `<span style="color:#fbbf24;font-size:11.5px;margin-right:6px;">${escapeHtml(it.due.slice(11))}</span>` : '';
-      if (it.isGCal) {
-        const locPart = it.location ? `<span style="color:var(--muted);font-size:11px;margin-left:6px;">📍 ${escapeHtml(it.location)}</span>` : '';
-        row.innerHTML = `<div style="flex:1;font-size:13.5px;"><span class="badge" style="background:rgba(139,92,246,0.22);color:#c4b5fd;margin-right:6px;">📅 구글캘린더</span>${timePart}${escapeHtml(cleanTxt)}${locPart}</div>`;
-        detailBox.appendChild(row);
-        continue;
-      }
-      const lbl = document.createElement('label');
-      lbl.className = 'check-item';
-      lbl.style.flex = '1';
-      lbl.innerHTML = `<input type="checkbox" /><span>${timePart}${escapeHtml(cleanTxt)}</span>`;
-      lbl.querySelector('input').addEventListener('change', async () => {
-        await fetch('/api/todos/complete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idx: it.idx }),
-        });
-        showToast('✅ 완료 처리됐습니다!');
-        loadCalendarView();
-      });
-      const calBtn = document.createElement('button');
-      calBtn.textContent = '📅';
-      calBtn.style.cssText = 'padding:4px 8px; font-size:13px;';
-      calBtn.addEventListener('click', () => openCalendarLink(it.text));
-      row.appendChild(lbl);
-      row.appendChild(calBtn);
-      detailBox.appendChild(row);
-    }
-  }
+  updateInlineDetail(calSelectedDate);
   toolResult.appendChild(detailBox);
 }
 
-document.getElementById('subCalBtn').addEventListener('click', loadCalendarView);
+document.getElementById('subCalBtn').addEventListener('click', () => loadCalendarView());
 
 function setSubTab(activeId) {
   activeToolsSubTab = activeId;
-  subBtns.forEach(id => document.getElementById(id).classList.toggle('btn-accent', id === activeId));
+  subBtns.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('btn-accent', id === activeId);
+  });
   nasSearchBar.classList.toggle('hidden', activeId !== 'subNasBtn');
   nasMode.classList.toggle('hidden', activeId !== 'subNasBtn');
   todoAddBar.classList.toggle('hidden', activeId !== 'subTodoBtn');
 }
+
+function updateCallRevTabBadge(cnt) {
+  const btn = document.getElementById('subCallRevBtn');
+  if (btn) btn.textContent = cnt > 0 ? `📋 통화결산 (${cnt})` : '📋 통화결산';
+}
+
+async function loadCallReviewReport() {
+  setSubTab('subCallRevBtn');
+  toolResult.innerHTML = '📋 미확인 통화 체크리스트를 불러오는 중...';
+  try {
+    const res = await fetch('/api/call/review-pending');
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '조회 실패');
+    const calls = data.calls || [];
+    updateCallRevTabBadge(data.totalPendingCount || 0);
+    toolResult.innerHTML = '';
+
+    const hdrCard = document.createElement('div');
+    hdrCard.style.cssText = 'background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:11px 12px;margin-bottom:12px;font-size:12.5px;';
+    hdrCard.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <strong style="color:var(--accent);font-size:14px;">📋 통화 할 일 결산 리포트 (미확인 ${data.totalPendingCount || 0}건)</strong>
+        <button id="testCallRevNotifBtn" style="padding:4px 9px;font-size:11.5px;">🔔 결산 알림 테스트</button>
+      </div>
+      <div style="color:var(--muted);margin-top:5px;line-height:1.45;">
+        월~금 <b>12:00 · 17:00</b>마다 통화에서 아직 등록하지 않은 항목만 자동 수집해 알립니다. 항목별로 <b>[추가]</b> 또는 <b>[안 해도 됨]</b>을 눌러 정리하세요!
+      </div>`;
+    toolResult.appendChild(hdrCard);
+    hdrCard.querySelector('#testCallRevNotifBtn').addEventListener('click', async () => {
+      showToast('🔔 통화 결산 알림 발송 중...');
+      const r = await fetch('/api/proactive/trigger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'call_review' }) });
+      const d = await r.json();
+      if (d.item && window.AndroidBridge && window.AndroidBridge.showNativeNotification) {
+        try { window.AndroidBridge.showNativeNotification(d.item.title, d.item.body, 'call_review'); } catch {}
+      }
+      showToast(d.sent ? '✅ 결산 알림 발송 완료!' : '⚠️ 발송 실패');
+    });
+
+    if (!calls.length) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:18px;text-align:center;color:var(--muted);font-size:13.5px;';
+      empty.innerHTML = '✨ 최근 7일 통화 중 아직 확인하지 않은 할 일이 없습니다!<br><span style="font-size:12px;">새 통화가 분석되면 평일 12시·17시에 미확인 항목만 이곳에 모입니다.</span>';
+      toolResult.appendChild(empty);
+      return;
+    }
+
+    const decisions = new Map();
+    const applyBarTop = document.createElement('div');
+    applyBarTop.style.cssText = 'display:flex;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;';
+    applyBarTop.innerHTML = `
+      <button id="skipAllCallRevBtn" style="padding:7px 11px;font-size:12px;">전체 '안 해도 됨' 선택</button>
+      <button class="btn-ok" id="applyCallRevBtn" style="flex:1;min-width:180px;padding:9px 14px;font-size:13.5px;">💾 선택한 항목 반영 (0건 선택)</button>`;
+    toolResult.appendChild(applyBarTop);
+
+    const refreshApplyBtn = () => {
+      let addCnt = 0, skipCnt = 0;
+      for (const v of decisions.values()) { if (v.decision === 'add') addCnt++; else if (v.decision === 'skip') skipCnt++; }
+      const tot = addCnt + skipCnt;
+      const b = applyBarTop.querySelector('#applyCallRevBtn');
+      b.textContent = tot > 0 ? `💾 선택한 항목 반영 (추가 ${addCnt} · 패스 ${skipCnt})` : '💾 선택한 항목 반영 (항목을 선택해 주세요)';
+    };
+
+    const btnRefs = [];
+    for (const c of calls) {
+      const card = document.createElement('div');
+      card.style.cssText = 'background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:10px;';
+      const info = parseCallDisplay(c.stem, c.mtime);
+      const timeStr = `${formatDateGroup(info.tsMs)} ${formatTimeOnly(info.tsMs)}`;
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+          <div>
+            <strong style="color:#7dd3fc;font-size:14px;">📞 ${escapeHtml(info.cleanName)}</strong>
+            <div style="font-size:11.5px;color:var(--muted);">${escapeHtml(timeStr)}</div>
+          </div>
+          <button class="open-orig-call-btn" style="padding:4px 9px;font-size:11.5px;">통화 보기</button>
+        </div>
+        ${c.summary ? `<div style="font-size:12px;color:#cbd5e1;background:rgba(15,23,42,0.65);border-radius:8px;padding:7px 9px;margin-bottom:8px;line-height:1.45;">${escapeHtml(c.summary)}</div>` : ''}`;
+      card.querySelector('.open-orig-call-btn').addEventListener('click', () => {
+        document.querySelector('nav button[data-tab="calls"]').click();
+        openCallFile(c.fileName);
+      });
+
+      for (const it of c.items) {
+        const itemId = `${c.stem}||${it.raw}`;
+        const row = document.createElement('div');
+        row.style.cssText = 'padding:8px 0;border-top:1px solid #1e293b;';
+        const dueBadge = it.due ? `<span style="display:inline-block;background:rgba(251,191,36,0.18);color:#fbbf24;font-size:11px;padding:1px 6px;border-radius:6px;margin-right:6px;">~${escapeHtml(it.due)}</span>` : '';
+        let txt = it.raw.replace(/\[기한:[^\]]+\]/g, '').trim();
+        let siteBadge = '';
+        const sm = txt.match(/^\[([^\]]+)\]\s*/);
+        if (sm) {
+          siteBadge = `<span style="display:inline-block;background:rgba(56,189,248,0.18);color:#38bdf8;font-size:11px;font-weight:700;padding:1px 7px;border-radius:6px;margin-right:6px;">${escapeHtml(sm[1])}</span>`;
+          txt = txt.slice(sm[0].length);
+        }
+        row.innerHTML = `
+          <div style="font-size:13.5px;line-height:1.45;margin-bottom:7px;">${siteBadge}${dueBadge}${escapeHtml(txt)}</div>
+          <div style="display:flex;gap:7px;">
+            <button class="rev-add-btn" style="flex:1;padding:6px 8px;font-size:12px;border-radius:8px;">✅ 할 일 추가</button>
+            <button class="rev-skip-btn" style="flex:1;padding:6px 8px;font-size:12px;border-radius:8px;">✕ 안 해도 됨</button>
+          </div>`;
+        const addBtn = row.querySelector('.rev-add-btn');
+        const skipBtn = row.querySelector('.rev-skip-btn');
+        const syncStyle = () => {
+          const cur = decisions.get(itemId)?.decision || '';
+          addBtn.style.background = cur === 'add' ? 'linear-gradient(135deg,#059669,#0d9488)' : 'var(--panel-2)';
+          addBtn.style.borderColor = cur === 'add' ? '#34d399' : 'var(--border)';
+          addBtn.style.fontWeight = cur === 'add' ? '700' : '400';
+          skipBtn.style.background = cur === 'skip' ? 'rgba(248,113,113,0.22)' : 'var(--panel-2)';
+          skipBtn.style.borderColor = cur === 'skip' ? '#f87171' : 'var(--border)';
+          skipBtn.style.color = cur === 'skip' ? '#fecaca' : 'var(--text)';
+          skipBtn.style.fontWeight = cur === 'skip' ? '700' : '400';
+        };
+        addBtn.addEventListener('click', () => {
+          if (decisions.get(itemId)?.decision === 'add') decisions.delete(itemId);
+          else decisions.set(itemId, { stem: c.stem, raw: it.raw, text: it.raw, decision: 'add' });
+          syncStyle(); refreshApplyBtn();
+        });
+        skipBtn.addEventListener('click', () => {
+          if (decisions.get(itemId)?.decision === 'skip') decisions.delete(itemId);
+          else decisions.set(itemId, { stem: c.stem, raw: it.raw, decision: 'skip' });
+          syncStyle(); refreshApplyBtn();
+        });
+        btnRefs.push({ itemId, stem: c.stem, raw: it.raw, syncStyle });
+        card.appendChild(row);
+      }
+      toolResult.appendChild(card);
+    }
+
+    applyBarTop.querySelector('#skipAllCallRevBtn').addEventListener('click', () => {
+      for (const r of btnRefs) {
+        decisions.set(r.itemId, { stem: r.stem, raw: r.raw, decision: 'skip' });
+        r.syncStyle();
+      }
+      refreshApplyBtn();
+    });
+
+    applyBarTop.querySelector('#applyCallRevBtn').addEventListener('click', async () => {
+      if (!decisions.size) { showToast('추가 또는 안 해도 됨 항목을 먼저 선택해 주세요.'); return; }
+      const btn = applyBarTop.querySelector('#applyCallRevBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ 반영 중...';
+      try {
+        const sr = await fetch('/api/call/review-decide', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decisions: Array.from(decisions.values()) }),
+        });
+        const sd = await sr.json();
+        if (!sd.ok) throw new Error(sd.error || '반영 실패');
+        const calNote = sd.calendarCount ? ` (캘린더 ${sd.calendarCount}건)` : '';
+        showToast(`✅ 추가 ${sd.addedCount}건${calNote} · 패스 ${sd.skippedCount}건 반영 완료!`);
+        await loadCallReviewReport();
+      } catch (e) {
+        showToast('❌ 오류: ' + e.message);
+        btn.disabled = false;
+        refreshApplyBtn();
+      }
+    });
+  } catch (e) {
+    toolResult.innerHTML = `<p style="color:#f87171;">❌ 통화 결산 로드 오류: ${escapeHtml(e.message)}</p>`;
+  }
+}
+document.getElementById('subCallRevBtn').addEventListener('click', loadCallReviewReport);
 
 async function loadDailyReport() {
   setSubTab('subReportBtn');
@@ -2589,6 +2844,7 @@ async function loadDailyReport() {
     const res = await fetch('/api/pulse');
     const p = await res.json();
     if (!p.ok) throw new Error(p.error || '펄스 로드 실패');
+    updateCallRevTabBadge(p.pendingCallActionsCount || 0);
     toolResult.innerHTML = '';
 
     // Native app v2.2.0 update banner if running older APK
@@ -2604,19 +2860,29 @@ async function loadDailyReport() {
 
     // Status & Proactive Chief-of-Staff Strip
     const strip = document.createElement('div');
-    strip.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:10px 12px;margin-bottom:12px;background:var(--bg);border:1px solid var(--border);border-radius:12px;font-size:12.5px;';
+    strip.style.cssText = 'padding:10px 12px;margin-bottom:12px;background:var(--bg);border:1px solid var(--border);border-radius:12px;font-size:12.5px;';
     const proBtnLabel = p.proactiveEnabled ? '🔔 선제비서 ON' : '🔕 선제비서 OFF';
     strip.innerHTML = `
-      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-        <strong style="color:var(--accent);">⚡ ${escapeHtml(p.todayStr)} Pulse</strong>
-        <span>📞 이달 통화 <b>${p.monthlyLiveMinutes || 0}분</b></span>
-        <span>🤖 클로드 <b>${p.claudeSessionCount || 0}세션</b></span>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+          <strong style="color:var(--accent);">⚡ ${escapeHtml(p.todayStr)} 일일 브리핑 대시보드</strong>
+          <span>📞 이달 통화 <b>${p.monthlyLiveMinutes || 0}분</b></span>
+          <span>🤖 클로드 <b>${p.claudeSessionCount || 0}세션</b></span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="pulseProactiveToggleBtn" class="${p.proactiveEnabled ? 'btn-ok' : ''}" style="padding:4px 9px;font-size:11.5px;">${proBtnLabel}</button>
+          <button id="pulseTestBriefBtn" style="padding:4px 9px;font-size:11.5px;">🔔 내 앱 알림 테스트</button>
+        </div>
       </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button id="pulseProactiveToggleBtn" class="${p.proactiveEnabled ? 'btn-ok' : ''}" style="padding:4px 9px;font-size:11.5px;">${proBtnLabel}</button>
-        <button id="pulseTestBriefBtn" style="padding:4px 9px;font-size:11.5px;">🔔 내 앱 알림 테스트</button>
-      </div>`;
+      <div style="font-size:11.5px;color:var(--muted);margin-top:5px;">오늘 일정·마감 할 일·핵심 현장(TELOS)·최근 통화·PC 작업 창을 AI 토큰 0원으로 한눈에 모아보는 종합 상황판입니다.</div>`;
     toolResult.appendChild(strip);
+    if ((p.pendingCallActionsCount || 0) > 0) {
+      const revBanner = document.createElement('div');
+      revBanner.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;margin-bottom:12px;border-radius:10px;background:rgba(251,191,36,0.14);border:1px solid rgba(251,191,36,0.45);font-size:12.5px;';
+      revBanner.innerHTML = `<span>📋 아직 확인하지 않은 통화 체크리스트 <b>${p.pendingCallActionsCount}건</b>이 있습니다</span><button class="btn-ok" id="openCallRevFromPulseBtn" style="padding:5px 10px;font-size:12px;white-space:nowrap;">체크하러 가기 →</button>`;
+      revBanner.querySelector('#openCallRevFromPulseBtn').addEventListener('click', loadCallReviewReport);
+      toolResult.appendChild(revBanner);
+    }
     strip.querySelector('#pulseProactiveToggleBtn').addEventListener('click', async () => {
       const r = await fetch('/api/proactive/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
       const d = await r.json();
@@ -2911,6 +3177,10 @@ document.getElementById('nasQuery').addEventListener('keydown', e => { if (e.key
 
 // Native Android back button handler
 window.handleAppBack = () => {
+  if (calDayModal && !calDayModal.classList.contains('hidden')) {
+    closeCalDayModal();
+    return true;
+  }
   if (document.getElementById('view-claude').classList.contains('active') && selectedClaudeSession) {
     document.getElementById('backToListBtn').click();
     return true;
@@ -2931,14 +3201,17 @@ let lastAutoSyncAt = 0;
 function syncCurrentViewOnResume() {
   const now = Date.now();
   if (now - lastAutoSyncAt < 15000) return;
+  if (document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+  if (calDayModal && !calDayModal.classList.contains('hidden')) return;
   lastAutoSyncAt = now;
   if (!liveActive) loadJarvisChatHistory();
   if (document.getElementById('view-calls').classList.contains('active') && !callListPane.classList.contains('hidden')) {
     loadCallList();
   } else if (document.getElementById('view-tools').classList.contains('active')) {
     if (activeToolsSubTab === 'subReportBtn') loadDailyReport();
+    else if (activeToolsSubTab === 'subCallRevBtn') loadCallReviewReport();
     else if (activeToolsSubTab === 'subTodoBtn') loadTodos();
-    else if (activeToolsSubTab === 'subCalBtn') loadCalendarView();
+    else if (activeToolsSubTab === 'subCalBtn') loadCalendarView({ silent: true });
   }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncCurrentViewOnResume(); });
@@ -2947,7 +3220,10 @@ window.addEventListener('focus', syncCurrentViewOnResume);
 // Auto-trigger deep links from Android Notification / Home Screen Widget
 const urlParams = new URLSearchParams(location.search);
 const initTab = urlParams.get('tab');
-if (initTab === 'tools' || initTab === 'calls' || initTab === 'jarvis') {
+if (initTab === 'call_review') {
+  document.querySelector('nav button[data-tab="tools"]').click();
+  setTimeout(() => loadCallReviewReport(), 50);
+} else if (initTab === 'tools' || initTab === 'calls' || initTab === 'jarvis') {
   document.querySelector(`nav button[data-tab="${initTab}"]`).click();
 } else if (urlParams.get('action') === 'latest_call') {
   document.querySelector('nav button[data-tab="calls"]').click();

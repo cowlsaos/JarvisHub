@@ -67,6 +67,45 @@ function writeGlossary(items) {
     fs.writeFileSync(GDRIVE_GLOSSARY_JSON, txt, 'utf8');
   } catch {}
 }
+const CALL_DECISIONS_FILE = path.join(__dirname, 'call_action_decisions.json');
+const GDRIVE_CALL_DECISIONS_FILE = 'G:\\내 드라이브\\통화기록\\통화할일결산상태.json';
+function readCallDecisions() {
+  try {
+    const p = fs.existsSync(CALL_DECISIONS_FILE) ? CALL_DECISIONS_FILE : GDRIVE_CALL_DECISIONS_FILE;
+    if (fs.existsSync(p)) return JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')) || {};
+  } catch {}
+  return {};
+}
+function writeCallDecisions(obj) {
+  const txt = JSON.stringify(obj, null, 2);
+  try { fs.writeFileSync(CALL_DECISIONS_FILE, txt, 'utf8'); } catch {}
+  try {
+    fs.mkdirSync(path.dirname(GDRIVE_CALL_DECISIONS_FILE), { recursive: true });
+    fs.writeFileSync(GDRIVE_CALL_DECISIONS_FILE, txt, 'utf8');
+  } catch {}
+}
+function normActionKey(s) {
+  return String(s || '')
+    .replace(/^\s*(?:[-*]|\d+\.)\s*/, '')
+    .replace(/\*\*/g, '')
+    .replace(/\[기한:[^\]]+\]/g, '')
+    .replace(/\*\([^)]+\)\*/g, '')
+    .replace(/^\[[^\]]+\]\s*/, '')
+    .replace(/\s+/g, '')
+    .toLowerCase()
+    .slice(0, 60);
+}
+function extractCallActionItemsFromMd(md) {
+  const m = String(md || '').match(/##\s*결정사항 및 할 일\r?\n([\s\S]*?)(?:\r?\n## |\r?\n---|\s*$)/);
+  if (!m) return [];
+  return m[1]
+    .split(/\r?\n/)
+    .map(l => l.replace(/^\s*(?:[-*]|\d+\.)\s*/, '').replace(/\*\*/g, '').replace(/\s*특이사항\s*없음\.?$/, '').trim())
+    .filter(l => l
+      && !/^(특이사항\s*없음|별도\s*조치\s*없음|없음)\.?$/.test(l)
+      && !/^(합의\s*내용|수량|규격|참고|후속\s*조치\s*\(상대방\))\s*:/.test(l)
+      && !/별도\s*조치는?\s*없/.test(l));
+}
 function loadAppConfig() {
   try { return JSON.parse(fs.readFileSync(CONFIG_JSON, 'utf8')); } catch { return {}; }
 }
@@ -102,7 +141,7 @@ function appendChatHistory(item) {
   } catch {}
 }
 function readProactiveState() {
-  const def = { enabled: true, morningSentDate: '', eveningSentDate: '', lastMailCheckAt: 0, lastSeenMailId: 0, notifiedCalls: [] };
+  const def = { enabled: true, morningSentDate: '', noonCallReviewDate: '', eveningCallReviewDate: '', eveningSentDate: '', lastMailCheckAt: 0, lastSeenMailId: 0, notifiedCalls: [] };
   try {
     if (!fs.existsSync(PROACTIVE_STATE_FILE)) return def;
     return { ...def, ...JSON.parse(fs.readFileSync(PROACTIVE_STATE_FILE, 'utf8') || '{}') };
@@ -356,6 +395,125 @@ function appendDoneTodo(text) {
   const existing = fs.existsSync(GDRIVE_TODO_DONE) ? fs.readFileSync(GDRIVE_TODO_DONE, 'utf8') : '# 완료한 할 일 (JarvisHub)\n\n';
   const next = existing.trimEnd() + `\n- [x] ${text} *(완료: ${today})*\n`;
   fs.writeFileSync(GDRIVE_TODO_DONE, next, 'utf8');
+}
+function getExistingTodoNormSet() {
+  const norms = new Set();
+  for (const p of [GDRIVE_TODO_ACTIVE, GDRIVE_TODO_DONE, OBSIDIAN_TODO]) {
+    for (const it of readTodoLines(p)) {
+      const k = normActionKey(it.text);
+      if (k) norms.add(k);
+    }
+  }
+  return norms;
+}
+function getCallItemStatusMap(stem, md, existingNorms = getExistingTodoNormSet(), decisions = readCallDecisions()) {
+  const map = {};
+  const callDec = decisions[stem] || {};
+  for (const raw of extractCallActionItemsFromMd(md)) {
+    const key = normActionKey(raw);
+    if (callDec[key]?.status === 'added' || existingNorms.has(key)) map[raw] = 'added';
+    else if (callDec[key]?.status === 'skipped') map[raw] = 'skipped';
+    else map[raw] = 'pending';
+  }
+  return map;
+}
+function scanCallActionsForReview(days = 7) {
+  const pendingCalls = [];
+  let totalPendingCount = 0;
+  if (!fs.existsSync(GDRIVE_CALL_TEXT_DIR)) return { pendingCalls, totalPendingCount };
+  const cutoff = Date.now() - days * 86400 * 1000;
+  const existingNorms = getExistingTodoNormSet();
+  const decisions = readCallDecisions();
+  const files = fs.readdirSync(GDRIVE_CALL_TEXT_DIR)
+    .filter(f => f.endsWith('.md'))
+    .map(f => ({ name: f, mtime: fs.statSync(path.join(GDRIVE_CALL_TEXT_DIR, f)).mtimeMs }))
+    .filter(f => f.mtime >= cutoff)
+    .sort((a, b) => b.mtime - a.mtime);
+  for (const f of files) {
+    const stem = f.name.replace(/\.md$/i, '');
+    const md = fs.readFileSync(path.join(GDRIVE_CALL_TEXT_DIR, f.name), 'utf8');
+    const statusMap = getCallItemStatusMap(stem, md, existingNorms, decisions);
+    const pendingItems = extractCallActionItemsFromMd(md).filter(raw => statusMap[raw] === 'pending');
+    if (!pendingItems.length) continue;
+    const sumSec = (md.match(/##\s*핵심 요약\r?\n([\s\S]*?)(?:\r?\n## |\s*$)/) || ['', ''])[1];
+    const sumBullets = sumSec.split(/\r?\n/)
+      .map(l => l.trim().replace(/\*\*/g, ''))
+      .filter(l => l.startsWith('- '))
+      .map(l => l.slice(2).trim());
+    const cleanBullets = sumBullets.filter(b => !b.startsWith('관련 현장/프로젝트:'));
+    const summaryClean = (cleanBullets.length ? cleanBullets : sumBullets).slice(0, 2).join(' · ');
+    totalPendingCount += pendingItems.length;
+    pendingCalls.push({
+      fileName: f.name,
+      stem,
+      mtime: f.mtime,
+      summary: summaryClean,
+      items: pendingItems.map(raw => ({ raw, key: normActionKey(raw), due: parseDueDate(raw) })),
+    });
+  }
+  return { pendingCalls, totalPendingCount };
+}
+async function addItemsToTodosAndCalendar(items, source = '', rawItems = null) {
+  const cleanItems = (items || []).map(s => String(s).trim()).filter(Boolean);
+  if (!cleanItems.length) return { added: 0, calendarCount: 0 };
+  const today = localDateStr();
+  const current = getActiveTodos();
+  const existingKeys = new Set(current.map(c => normActionKey(c.text)));
+  let added = 0;
+  for (const it of cleanItems) {
+    const k = normActionKey(it);
+    if (k && existingKeys.has(k)) continue;
+    if (k) existingKeys.add(k);
+    const text = `${it}${source ? ` *(출처: ${source}, ${today})*` : ` *(${today})*`}`;
+    current.push({ done: false, text, due: parseDueDate(text) });
+    added++;
+  }
+  if (added > 0) {
+    writeActiveTodos(current);
+    if (globalThis.__calCache) globalThis.__calCache.clear();
+  }
+  const stem = String(source || '').replace(/\.md$/i, '').trim();
+  if (stem) {
+    const decisions = readCallDecisions();
+    if (!decisions[stem]) decisions[stem] = {};
+    const recordList = Array.isArray(rawItems) && rawItems.length ? rawItems : cleanItems;
+    for (const rItem of recordList) {
+      const k = normActionKey(rItem);
+      if (k) decisions[stem][k] = { status: 'added', raw: rItem, ts: Date.now() };
+    }
+    for (const cItem of cleanItems) {
+      const k = normActionKey(cItem);
+      if (k) decisions[stem][k] = { status: 'added', raw: cItem, ts: Date.now() };
+    }
+    writeCallDecisions(decisions);
+  }
+  let calendarCount = 0;
+  const cfg = loadAppConfig();
+  if (cfg.appsScriptUrl && added > 0) {
+    try {
+      const calItems = cleanItems.map(it => {
+        const dm = it.match(/\[기한:\s*(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?)\]/);
+        return { text: it.replace(/\[기한:[^\]]+\]/g, '').trim(), due: dm ? dm[1] : '' };
+      }).filter(x => x.due);
+      if (calItems.length) {
+        const gRes = await fetch(cfg.appsScriptUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token: cfg.appsScriptToken || 'jarvis-jarvishub',
+            action: 'add_todos',
+            source,
+            items: calItems,
+          }),
+        });
+        const gJson = await gRes.json();
+        calendarCount = gJson.calendarCount || 0;
+      }
+    } catch (e) {
+      console.error('[AppsScript Calendar Error]', e.message);
+    }
+  }
+  return { added, calendarCount };
 }
 function getActiveTodos() {
   if (fs.existsSync(GDRIVE_TODO_ACTIVE)) {
@@ -624,6 +782,7 @@ const server = http.createServer(async (req, res) => {
       const tomorrowEvents = events.filter(e => e.date === tmrStr);
       const state = readProactiveState();
       const claudeSessionCount = listClaudeSessions().filter(s => !s.isFork).length;
+      const rev = scanCallActionsForReview(7);
       return jsonResponse(res, 200, {
         ok: true,
         todayStr,
@@ -637,6 +796,7 @@ const server = http.createServer(async (req, res) => {
         recentWindows: readRecentWindowsList(todayStr, 10),
         monthlyLiveMinutes: getMonthlyLiveMinutes(),
         claudeSessionCount,
+        pendingCallActionsCount: rev.totalPendingCount,
         proactiveEnabled: state.enabled !== false,
       });
     }
@@ -663,6 +823,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === '/api/proactive/trigger' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      if (body.type === 'call_review') {
+        const rev = scanCallActionsForReview(7);
+        const title = `📋 통화 할 일 결산 리포트 (미확인 ${rev.totalPendingCount}건)`;
+        const preview = rev.totalPendingCount > 0
+          ? buildCallReviewDigestBody(rev, '탭하여 [추가 / 안 해도 됨] 간단히 체크하세요!')
+          : '최근 7일 내 미확인 통화 할 일이 모두 정리되어 0건입니다!';
+        const item = enqueueAppNotification({ title, body: preview, tab: 'call_review' });
+        return jsonResponse(res, 200, { ok: true, sent: true, item, preview });
+      }
       const type = body.type === 'evening' ? 'evening' : 'morning';
       let msg = await buildProactiveBriefingText(type);
       if (!msg && type === 'evening') {
@@ -1062,45 +1231,52 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
       const body = JSON.parse((await readBody(req)).toString('utf8'));
       const items = Array.isArray(body.items) ? body.items.map(s => String(s).trim()).filter(Boolean) : [];
       const source = String(body.source || '').trim();
+      const rawItems = Array.isArray(body.rawItems) ? body.rawItems.map(s => String(s).trim()).filter(Boolean) : null;
       if (!items.length) return jsonResponse(res, 400, { error: '추가할 항목이 없습니다.' });
 
-      const today = localDateStr();
-      const current = getActiveTodos();
-      for (const it of items) {
-        const text = `${it}${source ? ` *(출처: ${source}, ${today})*` : ` *(${today})*`}`;
-        current.push({ done: false, text, due: parseDueDate(text) });
-      }
-      writeActiveTodos(current);
-      if (globalThis.__calCache) globalThis.__calCache.clear();
+      const result = await addItemsToTodosAndCalendar(items, source, rawItems);
+      return jsonResponse(res, 200, { ok: true, added: result.added, calendarCount: result.calendarCount, path: GDRIVE_TODO_ACTIVE });
+    }
 
-      // Forward dated items to Google Calendar via Apps Script if configured
-      let calendarCount = 0;
-      const cfg = loadAppConfig();
-      if (cfg.appsScriptUrl) {
-        try {
-          const calItems = items.map(it => {
-            const dm = it.match(/\[기한:\s*(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?)\]/);
-            return { text: it.replace(/\[기한:[^\]]+\]/g, '').trim(), due: dm ? dm[1] : '' };
-          }).filter(x => x.due);
-          if (calItems.length) {
-            const gRes = await fetch(cfg.appsScriptUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                token: cfg.appsScriptToken || 'jarvis-jarvishub',
-                action: 'add_todos',
-                source,
-                items: calItems,
-              }),
-            });
-            const gJson = await gRes.json();
-            calendarCount = gJson.calendarCount || 0;
-          }
-        } catch (e) {
-          console.error('[AppsScript Calendar Error]', e.message);
+    // API: List unreviewed call checklist items (synced across phone & PC, 0 AI tokens)
+    if (pathname === '/api/call/review-pending' && req.method === 'GET') {
+      const days = Math.min(30, Math.max(1, Number(url.searchParams.get('days') || 7)));
+      const rev = scanCallActionsForReview(days);
+      return jsonResponse(res, 200, { ok: true, days, totalPendingCount: rev.totalPendingCount, calls: rev.pendingCalls });
+    }
+
+    // API: Decide on unreviewed call checklist items ('add' -> todo+calendar, 'skip' -> mark not needed)
+    if (pathname === '/api/call/review-decide' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      const list = Array.isArray(body.decisions) ? body.decisions : [];
+      const decisions = readCallDecisions();
+      const byStemAdd = new Map();
+      let skippedCount = 0;
+      for (const entry of list) {
+        const stem = String(entry.stem || '').replace(/\.md$/i, '').trim();
+        const raw = String(entry.raw || '').trim();
+        const dec = entry.decision === 'add' ? 'add' : entry.decision === 'skip' ? 'skip' : '';
+        if (!stem || !raw || !dec) continue;
+        const key = normActionKey(raw);
+        if (dec === 'add') {
+          if (!byStemAdd.has(stem)) byStemAdd.set(stem, []);
+          byStemAdd.get(stem).push({ raw, text: String(entry.text || raw).trim() });
+        } else {
+          if (!decisions[stem]) decisions[stem] = {};
+          decisions[stem][key] = { status: 'skipped', raw, ts: Date.now() };
+          skippedCount++;
         }
       }
-      return jsonResponse(res, 200, { ok: true, added: items.length, calendarCount, path: GDRIVE_TODO_ACTIVE });
+      if (skippedCount > 0) writeCallDecisions(decisions);
+      let addedCount = 0;
+      let calendarCount = 0;
+      for (const [stem, arr] of byStemAdd.entries()) {
+        const r = await addItemsToTodosAndCalendar(arr.map(x => x.text), stem, arr.map(x => x.raw));
+        addedCount += r.added;
+        calendarCount += r.calendarCount;
+      }
+      const rem = scanCallActionsForReview(7);
+      return jsonResponse(res, 200, { ok: true, addedCount, skippedCount, calendarCount, remainingCount: rem.totalPendingCount });
     }
 
     const deleteGCalTodoEvent = async (rawText, dueStr) => {
@@ -1895,7 +2071,10 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
       const name = path.basename(url.searchParams.get('name') || '');
       const full = path.join(GDRIVE_CALL_TEXT_DIR, name);
       if (!name || !fs.existsSync(full)) return jsonResponse(res, 404, { error: '파일을 찾을 수 없습니다.' });
-      return jsonResponse(res, 200, { ok: true, name, content: fs.readFileSync(full, 'utf8') });
+      const content = fs.readFileSync(full, 'utf8');
+      const stem = name.replace(/\.md$/i, '');
+      const itemStatuses = getCallItemStatusMap(stem, content);
+      return jsonResponse(res, 200, { ok: true, name, content, itemStatuses });
     }
 
     // API: Upload call recording -> archive audio to Google Drive -> diarize & summarize -> save .md to Google Drive -> delete local temp
@@ -1993,7 +2172,21 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
   }
 });
 
-// Proactive Chief-of-Staff Background Loop (Morning Briefing + Pre-Leave Check + 30-min Mail Watcher)
+// Shared formatter for 12:00 / 17:00 unreviewed call checklist digest notifications
+function buildCallReviewDigestBody(rev, footerText) {
+  const lines = rev.pendingCalls.slice(0, 4).map(c => {
+    const who = c.stem.replace(/^통화\s*/, '').replace(/_20\d{12,17}$/, '').replace(/_\d{6}_\d{6}$/, '').slice(0, 18);
+    return `• [${who}] ${c.items[0]?.raw || ''}`;
+  });
+  if (rev.totalPendingCount > lines.length) {
+    lines.push(`외 ${rev.totalPendingCount - lines.length}건 — ${footerText}`);
+  } else {
+    lines.push(footerText);
+  }
+  return lines.join('\n');
+}
+
+// Proactive Chief-of-Staff Background Loop (Morning + 12:00/17:00 Call Review + Pre-Leave Check + Mail Watcher)
 let __proactiveBusy = false;
 async function checkHiworksMailAndAlert(st) {
   const r = await runProcess(HERMES_PY, ['-I', 'C:\\\\Users\\\\YOUR_USER\\AppData\\Local\\hermes\\tools\\hiworks_mail.py', '--recent', '5'], { timeoutMs: 25000 });
@@ -2047,7 +2240,33 @@ async function runProactiveTick() {
         writeProactiveState(st);
       }
     }
-    // 2. Weekday Pre-Leave Reminder (17:15 ~ 17:30)
+    // 2a. Weekday Noon Unreviewed Call Checklist Digest (12:00 ~ 12:20)
+    if (isWeekday && hm >= 12 * 60 && hm <= 12 * 60 + 20 && st.noonCallReviewDate !== todayStr) {
+      st.noonCallReviewDate = todayStr;
+      writeProactiveState(st);
+      const rev = scanCallActionsForReview(7);
+      if (rev.totalPendingCount > 0) {
+        enqueueAppNotification({
+          title: `📋 12시 통화 할 일 결산 (미확인 ${rev.totalPendingCount}건)`,
+          body: buildCallReviewDigestBody(rev, '탭하여 [추가 / 안 해도 됨] 간단히 체크하세요!'),
+          tab: 'call_review',
+        });
+      }
+    }
+    // 2b. Weekday Afternoon Unreviewed Call Checklist Digest (17:00 ~ 17:20)
+    if (isWeekday && hm >= 17 * 60 && hm <= 17 * 60 + 20 && st.eveningCallReviewDate !== todayStr) {
+      st.eveningCallReviewDate = todayStr;
+      writeProactiveState(st);
+      const rev = scanCallActionsForReview(7);
+      if (rev.totalPendingCount > 0) {
+        enqueueAppNotification({
+          title: `📋 17시 퇴근 전 통화 결산 (미확인 ${rev.totalPendingCount}건)`,
+          body: buildCallReviewDigestBody(rev, '퇴근 전 탭하여 [추가 / 안 해도 됨] 간단히 정리하세요!'),
+          tab: 'call_review',
+        });
+      }
+    }
+    // 3. Weekday Pre-Leave Reminder (17:15 ~ 17:30)
     if (isWeekday && hm >= 17 * 60 + 15 && hm <= 17 * 60 + 30 && st.eveningSentDate !== todayStr) {
       const msg = await buildProactiveBriefingText('evening');
       st.eveningSentDate = todayStr;
