@@ -458,7 +458,8 @@ function scanCallActionsForReview(days = 7) {
   }
   return { pendingCalls, totalPendingCount };
 }
-async function addItemsToTodosAndCalendar(items, source = '', rawItems = null) {
+let reviewDecideChain = Promise.resolve();
+async function addItemsToTodosAndCalendar(items, source = '', rawItems = null, opts = {}) {
   const cleanItems = (items || []).map(s => String(s).trim()).filter(Boolean);
   if (!cleanItems.length) return { added: 0, calendarCount: 0 };
   const today = localDateStr();
@@ -495,27 +496,32 @@ async function addItemsToTodosAndCalendar(items, source = '', rawItems = null) {
   let calendarCount = 0;
   const cfg = loadAppConfig();
   if (cfg.appsScriptUrl && added > 0) {
-    try {
-      const calItems = cleanItems.map(it => {
-        const dm = it.match(/\[기한:\s*(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?)\]/);
-        return { text: it.replace(/\[기한:[^\]]+\]/g, '').trim(), due: dm ? dm[1] : '' };
-      }).filter(x => x.due);
-      if (calItems.length) {
-        const gRes = await fetch(cfg.appsScriptUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            token: cfg.appsScriptToken || 'jarvis-jarvishub',
-            action: 'add_todos',
-            source,
-            items: calItems,
-          }),
-        });
-        const gJson = await gRes.json();
-        calendarCount = gJson.calendarCount || 0;
+    const calItems = cleanItems.map(it => {
+      const dm = it.match(/\[기한:\s*(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?)\]/);
+      return { text: it.replace(/\[기한:[^\]]+\]/g, '').trim(), due: dm ? dm[1] : '' };
+    }).filter(x => x.due);
+    if (calItems.length) {
+      const syncCalPromise = fetch(cfg.appsScriptUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: cfg.appsScriptToken || 'jarvis-jarvishub',
+          action: 'add_todos',
+          source,
+          items: calItems,
+        }),
+      }).then(r => r.json()).then(gJson => {
+        if (globalThis.__calCache) globalThis.__calCache.clear();
+        return gJson.calendarCount || 0;
+      }).catch(e => {
+        console.error('[AppsScript Calendar Error]', e.message);
+        return 0;
+      });
+      if (opts.asyncCalendar) {
+        calendarCount = calItems.length;
+      } else {
+        calendarCount = await syncCalPromise;
       }
-    } catch (e) {
-      console.error('[AppsScript Calendar Error]', e.message);
     }
   }
   return { added, calendarCount };
@@ -1258,34 +1264,38 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
     if (pathname === '/api/call/review-decide' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
       const list = Array.isArray(body.decisions) ? body.decisions : [];
-      const decisions = readCallDecisions();
-      const byStemAdd = new Map();
-      let skippedCount = 0;
-      for (const entry of list) {
-        const stem = String(entry.stem || '').replace(/\.md$/i, '').trim();
-        const raw = String(entry.raw || '').trim();
-        const dec = entry.decision === 'add' ? 'add' : entry.decision === 'skip' ? 'skip' : '';
-        if (!stem || !raw || !dec) continue;
-        const key = normActionKey(raw);
-        if (dec === 'add') {
-          if (!byStemAdd.has(stem)) byStemAdd.set(stem, []);
-          byStemAdd.get(stem).push({ raw, text: String(entry.text || raw).trim() });
-        } else {
-          if (!decisions[stem]) decisions[stem] = {};
-          decisions[stem][key] = { status: 'skipped', raw, ts: Date.now() };
-          skippedCount++;
+      const fast = Boolean(body.fast);
+      const result = await (reviewDecideChain = reviewDecideChain.catch(() => {}).then(async () => {
+        const decisions = readCallDecisions();
+        const byStemAdd = new Map();
+        let skippedCount = 0;
+        for (const entry of list) {
+          const stem = String(entry.stem || '').replace(/\.md$/i, '').trim();
+          const raw = String(entry.raw || '').trim();
+          const dec = entry.decision === 'add' ? 'add' : entry.decision === 'skip' ? 'skip' : '';
+          if (!stem || !raw || !dec) continue;
+          const key = normActionKey(raw);
+          if (dec === 'add') {
+            if (!byStemAdd.has(stem)) byStemAdd.set(stem, []);
+            byStemAdd.get(stem).push({ raw, text: String(entry.text || raw).trim() });
+          } else {
+            if (!decisions[stem]) decisions[stem] = {};
+            decisions[stem][key] = { status: 'skipped', raw, ts: Date.now() };
+            skippedCount++;
+          }
         }
-      }
-      if (skippedCount > 0) writeCallDecisions(decisions);
-      let addedCount = 0;
-      let calendarCount = 0;
-      for (const [stem, arr] of byStemAdd.entries()) {
-        const r = await addItemsToTodosAndCalendar(arr.map(x => x.text), stem, arr.map(x => x.raw));
-        addedCount += r.added;
-        calendarCount += r.calendarCount;
-      }
-      const rem = scanCallActionsForReview(7);
-      return jsonResponse(res, 200, { ok: true, addedCount, skippedCount, calendarCount, remainingCount: rem.totalPendingCount });
+        if (skippedCount > 0) writeCallDecisions(decisions);
+        let addedCount = 0;
+        let calendarCount = 0;
+        for (const [stem, arr] of byStemAdd.entries()) {
+          const r = await addItemsToTodosAndCalendar(arr.map(x => x.text), stem, arr.map(x => x.raw), { asyncCalendar: fast });
+          addedCount += r.added;
+          calendarCount += r.calendarCount;
+        }
+        const remainingCount = fast ? undefined : scanCallActionsForReview(7).totalPendingCount;
+        return { ok: true, addedCount, skippedCount, calendarCount, remainingCount };
+      }));
+      return jsonResponse(res, 200, result);
     }
 
     const deleteGCalTodoEvent = async (rawText, dueStr) => {

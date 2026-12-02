@@ -2679,26 +2679,33 @@ function updateCallRevTabBadge(cnt) {
   if (btn) btn.textContent = cnt > 0 ? `📋 통화결산 (${cnt})` : '📋 통화결산';
 }
 
-async function loadCallReviewReport() {
+let callRevInFlight = 0;
+async function loadCallReviewReport(opts = {}) {
+  const silent = Boolean(opts && opts.silent);
+  if (silent && callRevInFlight > 0) return;
   setSubTab('subCallRevBtn');
-  toolResult.innerHTML = '📋 미확인 통화 체크리스트를 불러오는 중...';
+  if (!silent) toolResult.innerHTML = '📋 미확인 통화 체크리스트를 불러오는 중...';
   try {
     const res = await fetch('/api/call/review-pending');
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || '조회 실패');
     const calls = data.calls || [];
-    updateCallRevTabBadge(data.totalPendingCount || 0);
+    let remainingCount = data.totalPendingCount || 0;
+    updateCallRevTabBadge(remainingCount);
     toolResult.innerHTML = '';
 
     const hdrCard = document.createElement('div');
     hdrCard.style.cssText = 'background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:11px 12px;margin-bottom:12px;font-size:12.5px;';
     hdrCard.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <strong style="color:var(--accent);font-size:14px;">📋 통화 할 일 결산 리포트 (미확인 ${data.totalPendingCount || 0}건)</strong>
-        <button id="testCallRevNotifBtn" style="padding:4px 9px;font-size:11.5px;">🔔 결산 알림 테스트</button>
+        <strong id="callRevHdrTitle" style="color:var(--accent);font-size:14px;">📋 통화 할 일 결산 리포트 (미확인 ${remainingCount}건)</strong>
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${calls.length ? '<button id="skipAllCallRevBtn" style="padding:4px 9px;font-size:11.5px;">전체 안 해도 됨</button>' : ''}
+          <button id="testCallRevNotifBtn" style="padding:4px 9px;font-size:11.5px;">🔔 결산 알림 테스트</button>
+        </div>
       </div>
       <div style="color:var(--muted);margin-top:5px;line-height:1.45;">
-        월~금 <b>12:00 · 17:00</b>마다 통화에서 아직 등록하지 않은 항목만 자동 수집해 알립니다. 항목별로 <b>[추가]</b> 또는 <b>[안 해도 됨]</b>을 눌러 정리하세요!
+        월~금 <b>12:00 · 17:00</b>마다 통화에서 아직 등록하지 않은 항목만 자동 수집해 알립니다. <b>[✅ 할 일 추가]</b>나 <b>[✕ 안 해도 됨]</b>을 누르면 즉시 반영되고 목록에서 사라집니다.
       </div>`;
     toolResult.appendChild(hdrCard);
     hdrCard.querySelector('#testCallRevNotifBtn').addEventListener('click', async () => {
@@ -2711,33 +2718,53 @@ async function loadCallReviewReport() {
       showToast(d.sent ? '✅ 결산 알림 발송 완료!' : '⚠️ 발송 실패');
     });
 
-    if (!calls.length) {
+    const renderEmptyCallRev = () => {
+      const skipBtn = hdrCard.querySelector('#skipAllCallRevBtn');
+      if (skipBtn) skipBtn.style.display = 'none';
+      if (toolResult.querySelector('.rev-empty-card')) return;
       const empty = document.createElement('div');
+      empty.className = 'rev-empty-card';
       empty.style.cssText = 'background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:18px;text-align:center;color:var(--muted);font-size:13.5px;';
       empty.innerHTML = '✨ 최근 7일 통화 중 아직 확인하지 않은 할 일이 없습니다!<br><span style="font-size:12px;">새 통화가 분석되면 평일 12시·17시에 미확인 항목만 이곳에 모입니다.</span>';
       toolResult.appendChild(empty);
+    };
+
+    const updateCountUI = (nextCount) => {
+      remainingCount = Math.max(0, nextCount);
+      const tEl = hdrCard.querySelector('#callRevHdrTitle');
+      if (tEl) tEl.textContent = `📋 통화 할 일 결산 리포트 (미확인 ${remainingCount}건)`;
+      updateCallRevTabBadge(remainingCount);
+      if (remainingCount === 0 && !toolResult.querySelector('.rev-call-card')) {
+        renderEmptyCallRev();
+      }
+    };
+
+    const sendDecisionBg = (decisionList) => {
+      callRevInFlight++;
+      fetch('/api/call/review-decide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fast: true, decisions: decisionList }),
+      })
+        .then(r => r.json())
+        .then(d => { if (!d.ok) throw new Error(d.error || '반영 실패'); })
+        .catch(err => {
+          showToast('❌ 반영 실패: ' + err.message);
+          loadCallReviewReport();
+        })
+        .finally(() => {
+          callRevInFlight = Math.max(0, callRevInFlight - 1);
+        });
+    };
+
+    if (!calls.length) {
+      renderEmptyCallRev();
       return;
     }
 
-    const decisions = new Map();
-    const applyBarTop = document.createElement('div');
-    applyBarTop.style.cssText = 'display:flex;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;';
-    applyBarTop.innerHTML = `
-      <button id="skipAllCallRevBtn" style="padding:7px 11px;font-size:12px;">전체 '안 해도 됨' 선택</button>
-      <button class="btn-ok" id="applyCallRevBtn" style="flex:1;min-width:180px;padding:9px 14px;font-size:13.5px;">💾 선택한 항목 반영 (0건 선택)</button>`;
-    toolResult.appendChild(applyBarTop);
-
-    const refreshApplyBtn = () => {
-      let addCnt = 0, skipCnt = 0;
-      for (const v of decisions.values()) { if (v.decision === 'add') addCnt++; else if (v.decision === 'skip') skipCnt++; }
-      const tot = addCnt + skipCnt;
-      const b = applyBarTop.querySelector('#applyCallRevBtn');
-      b.textContent = tot > 0 ? `💾 선택한 항목 반영 (추가 ${addCnt} · 패스 ${skipCnt})` : '💾 선택한 항목 반영 (항목을 선택해 주세요)';
-    };
-
-    const btnRefs = [];
     for (const c of calls) {
       const card = document.createElement('div');
+      card.className = 'rev-call-card';
       card.style.cssText = 'background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:10px;';
       const info = parseCallDisplay(c.stem, c.mtime);
       const timeStr = `${formatDateGroup(info.tsMs)} ${formatTimeOnly(info.tsMs)}`;
@@ -2756,8 +2783,10 @@ async function loadCallReviewReport() {
       });
 
       for (const it of c.items) {
-        const itemId = `${c.stem}||${it.raw}`;
         const row = document.createElement('div');
+        row.className = 'rev-item-row';
+        row.dataset.stem = c.stem;
+        row.dataset.raw = it.raw;
         row.style.cssText = 'padding:8px 0;border-top:1px solid #1e293b;';
         const dueBadge = it.due ? `<span style="display:inline-block;background:rgba(251,191,36,0.18);color:#fbbf24;font-size:11px;padding:1px 6px;border-radius:6px;margin-right:6px;">~${escapeHtml(it.due)}</span>` : '';
         let txt = it.raw.replace(/\[기한:[^\]]+\]/g, '').trim();
@@ -2770,67 +2799,35 @@ async function loadCallReviewReport() {
         row.innerHTML = `
           <div style="font-size:13.5px;line-height:1.45;margin-bottom:7px;">${siteBadge}${dueBadge}${escapeHtml(txt)}</div>
           <div style="display:flex;gap:7px;">
-            <button class="rev-add-btn" style="flex:1;padding:6px 8px;font-size:12px;border-radius:8px;">✅ 할 일 추가</button>
-            <button class="rev-skip-btn" style="flex:1;padding:6px 8px;font-size:12px;border-radius:8px;">✕ 안 해도 됨</button>
+            <button class="rev-add-btn" style="flex:1;padding:6px 8px;font-size:12px;border-radius:8px;border-color:rgba(52,211,153,0.4);color:#6ee7b7;">✅ 할 일 추가</button>
+            <button class="rev-skip-btn" style="flex:1;padding:6px 8px;font-size:12px;border-radius:8px;color:var(--muted);">✕ 안 해도 됨</button>
           </div>`;
-        const addBtn = row.querySelector('.rev-add-btn');
-        const skipBtn = row.querySelector('.rev-skip-btn');
-        const syncStyle = () => {
-          const cur = decisions.get(itemId)?.decision || '';
-          addBtn.style.background = cur === 'add' ? 'linear-gradient(135deg,#059669,#0d9488)' : 'var(--panel-2)';
-          addBtn.style.borderColor = cur === 'add' ? '#34d399' : 'var(--border)';
-          addBtn.style.fontWeight = cur === 'add' ? '700' : '400';
-          skipBtn.style.background = cur === 'skip' ? 'rgba(248,113,113,0.22)' : 'var(--panel-2)';
-          skipBtn.style.borderColor = cur === 'skip' ? '#f87171' : 'var(--border)';
-          skipBtn.style.color = cur === 'skip' ? '#fecaca' : 'var(--text)';
-          skipBtn.style.fontWeight = cur === 'skip' ? '700' : '400';
+
+        const triggerInstantDecision = (decision) => {
+          row.remove();
+          if (!card.querySelector('.rev-item-row')) card.remove();
+          updateCountUI(remainingCount - 1);
+          sendDecisionBg([{ stem: c.stem, raw: it.raw, text: it.raw, decision }]);
         };
-        addBtn.addEventListener('click', () => {
-          if (decisions.get(itemId)?.decision === 'add') decisions.delete(itemId);
-          else decisions.set(itemId, { stem: c.stem, raw: it.raw, text: it.raw, decision: 'add' });
-          syncStyle(); refreshApplyBtn();
-        });
-        skipBtn.addEventListener('click', () => {
-          if (decisions.get(itemId)?.decision === 'skip') decisions.delete(itemId);
-          else decisions.set(itemId, { stem: c.stem, raw: it.raw, decision: 'skip' });
-          syncStyle(); refreshApplyBtn();
-        });
-        btnRefs.push({ itemId, stem: c.stem, raw: it.raw, syncStyle });
+        row.querySelector('.rev-add-btn').addEventListener('click', () => triggerInstantDecision('add'));
+        row.querySelector('.rev-skip-btn').addEventListener('click', () => triggerInstantDecision('skip'));
         card.appendChild(row);
       }
       toolResult.appendChild(card);
     }
 
-    applyBarTop.querySelector('#skipAllCallRevBtn').addEventListener('click', () => {
-      for (const r of btnRefs) {
-        decisions.set(r.itemId, { stem: r.stem, raw: r.raw, decision: 'skip' });
-        r.syncStyle();
-      }
-      refreshApplyBtn();
-    });
-
-    applyBarTop.querySelector('#applyCallRevBtn').addEventListener('click', async () => {
-      if (!decisions.size) { showToast('추가 또는 안 해도 됨 항목을 먼저 선택해 주세요.'); return; }
-      const btn = applyBarTop.querySelector('#applyCallRevBtn');
-      btn.disabled = true;
-      btn.textContent = '⏳ 반영 중...';
-      try {
-        const sr = await fetch('/api/call/review-decide', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ decisions: Array.from(decisions.values()) }),
-        });
-        const sd = await sr.json();
-        if (!sd.ok) throw new Error(sd.error || '반영 실패');
-        const calNote = sd.calendarCount ? ` (캘린더 ${sd.calendarCount}건)` : '';
-        showToast(`✅ 추가 ${sd.addedCount}건${calNote} · 패스 ${sd.skippedCount}건 반영 완료!`);
-        await loadCallReviewReport();
-      } catch (e) {
-        showToast('❌ 오류: ' + e.message);
-        btn.disabled = false;
-        refreshApplyBtn();
-      }
-    });
+    const skipAllBtn = hdrCard.querySelector('#skipAllCallRevBtn');
+    if (skipAllBtn) {
+      skipAllBtn.addEventListener('click', () => {
+        const allDecisions = Array.from(toolResult.querySelectorAll('.rev-item-row'))
+          .map(el => ({ stem: el.dataset.stem, raw: el.dataset.raw, decision: 'skip' }));
+        if (!allDecisions.length) return;
+        if (!confirm(`남아 있는 미확인 ${allDecisions.length}건을 모두 '안 해도 됨'으로 비울까요?`)) return;
+        toolResult.querySelectorAll('.rev-call-card').forEach(el => el.remove());
+        updateCountUI(0);
+        sendDecisionBg(allDecisions);
+      });
+    }
   } catch (e) {
     toolResult.innerHTML = `<p style="color:#f87171;">❌ 통화 결산 로드 오류: ${escapeHtml(e.message)}</p>`;
   }
@@ -3209,7 +3206,7 @@ function syncCurrentViewOnResume() {
     loadCallList();
   } else if (document.getElementById('view-tools').classList.contains('active')) {
     if (activeToolsSubTab === 'subReportBtn') loadDailyReport();
-    else if (activeToolsSubTab === 'subCallRevBtn') loadCallReviewReport();
+    else if (activeToolsSubTab === 'subCallRevBtn' && callRevInFlight === 0) loadCallReviewReport({ silent: true });
     else if (activeToolsSubTab === 'subTodoBtn') loadTodos();
     else if (activeToolsSubTab === 'subCalBtn') loadCalendarView({ silent: true });
   }
