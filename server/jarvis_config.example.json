@@ -1,0 +1,4 @@
+{
+  "appsScriptUrl": "https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec",
+  "appsScriptToken": "CHANGE_ME_SECRET_TOKEN"
+}

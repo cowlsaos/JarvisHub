@@ -1,0 +1,1861 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1020" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>JarvisHub</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131b31;
+      --panel-2: #1b2542;
+      --border: #263357;
+      --text: #e6eefc;
+      --muted: #8ea0c6;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --ok: #34d399;
+      --busy: #fbbf24;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", sans-serif;
+      overflow: hidden;
+    }
+    .app {
+      display: flex; flex-direction: column;
+      height: 100%; max-width: 780px; margin: 0 auto;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 11px 14px; background: var(--panel);
+      border-bottom: 1px solid var(--border); flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .header-actions { display: flex; align-items: center; gap: 6px; }
+    select, button {
+      font-family: inherit; color: var(--text);
+      background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 6px 10px; font-size: 12.5px; cursor: pointer;
+    }
+    button:active { opacity: 0.8; transform: scale(0.98); }
+    .btn-accent { background: linear-gradient(135deg, #0284c7, #4f46e5); border: none; font-weight: 600; }
+    .btn-ok { background: linear-gradient(135deg, #059669, #0d9488); border: none; font-weight: 600; }
+    main { flex: 1; overflow: hidden; display: flex; flex-direction: column; position: relative; }
+    .view { display: none; flex: 1; flex-direction: column; overflow: hidden; }
+    .view.active { display: flex; }
+
+    /* Chat area */
+    .messages {
+      flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .msg {
+      max-width: 90%; padding: 11px 14px; border-radius: 16px;
+      font-size: 14px; line-height: 1.55; word-break: break-word;
+    }
+    .msg.user {
+      align-self: flex-end; background: linear-gradient(135deg, #0369a1, #4338ca);
+      border-bottom-right-radius: 4px; white-space: pre-wrap;
+    }
+    .msg.assistant {
+      align-self: flex-start; background: var(--panel); border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
+    }
+    .msg.system {
+      align-self: center; background: transparent; color: var(--muted);
+      font-size: 12px; padding: 4px 10px; text-align: center;
+    }
+
+    /* Markdown rendering */
+    .md h1, .md h2, .md h3 { margin: 10px 0 6px; color: #f8fafc; line-height: 1.35; }
+    .md h1 { font-size: 17px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+    .md h2 { font-size: 15px; color: var(--accent); }
+    .md h3 { font-size: 14px; color: #c7d2fe; }
+    .md p { margin: 5px 0; }
+    .md ul { margin: 5px 0; padding-left: 18px; }
+    .md li { margin: 3px 0; }
+    .md strong { color: #ffffff; }
+    .md code {
+      background: rgba(56,189,248,0.12); color: #bae6fd;
+      padding: 1px 5px; border-radius: 5px; font-family: Consolas, monospace; font-size: 12.5px;
+    }
+    .md .code-wrap {
+      position: relative; margin: 8px 0; background: #070b16;
+      border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+    }
+    .md .code-wrap pre {
+      margin: 0; padding: 10px 62px 10px 12px; overflow-x: auto;
+      font-family: Consolas, monospace; font-size: 12px; line-height: 1.45; color: #dbeafe;
+      white-space: pre-wrap; word-break: break-all;
+    }
+    .md .copy-btn {
+      position: absolute; top: 6px; right: 6px;
+      padding: 4px 8px; font-size: 11px; border-radius: 7px;
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--accent);
+    }
+    .md table {
+      width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12.5px;
+    }
+    .md th, .md td {
+      border: 1px solid var(--border); padding: 6px 8px; text-align: left;
+    }
+    .md th { background: var(--panel-2); color: var(--accent); }
+    .path-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: #070b16; border: 1px solid var(--border); border-radius: 8px;
+      padding: 5px 9px; margin: 3px 0; font-family: Consolas, monospace; font-size: 12px;
+      color: #7dd3fc; cursor: pointer; word-break: break-all;
+    }
+
+    .chips {
+      display: flex; gap: 6px; overflow-x: auto; padding: 8px 12px 2px;
+      flex-shrink: 0; scrollbar-width: none;
+    }
+    .chips::-webkit-scrollbar { display: none; }
+    .chip {
+      white-space: nowrap; font-size: 12px; padding: 6px 10px;
+      border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border);
+      color: #cbd5e1;
+    }
+
+    /* Composer */
+    .composer {
+      display: flex; align-items: flex-end; gap: 8px;
+      padding: 10px 12px; background: var(--panel); border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .composer textarea {
+      flex: 1; resize: none; min-height: 42px; max-height: 120px;
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 12px; padding: 10px 12px; font-size: 14px; font-family: inherit; outline: none;
+    }
+    .composer textarea:focus { border-color: var(--accent); }
+    .mic-btn {
+      width: 44px; height: 44px; border-radius: 50%; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center; font-size: 19px;
+      background: var(--panel-2); border: 1px solid var(--border);
+    }
+    .mic-btn.recording {
+      background: var(--danger); border-color: var(--danger); animation: pulse 1s infinite;
+    }
+    @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.08); } }
+    .send-btn { height: 44px; padding: 0 16px; border-radius: 12px; flex-shrink: 0; }
+
+    /* Lists & cards */
+    .toolbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--panel);
+      flex-shrink: 0; gap: 8px; flex-wrap: wrap;
+    }
+    .session-list, .scroll-pane {
+      flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+      padding: 12px 14px; cursor: pointer;
+    }
+    .card:hover { border-color: var(--accent); }
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .card-title { font-weight: 600; font-size: 14px; }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; }
+    .badge.idle { background: rgba(52,211,153,0.15); color: var(--ok); }
+    .badge.busy { background: rgba(251,191,36,0.18); color: var(--busy); }
+    .card-sub { font-size: 11px; color: var(--muted); margin-top: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* Call checklist box */
+    .checklist-box {
+      background: #101933; border: 1px solid #38bdf866; border-radius: 14px;
+      padding: 12px; margin-bottom: 12px;
+    }
+    .checklist-title { font-weight: 700; font-size: 13.5px; color: var(--accent); margin-bottom: 8px; }
+    .check-item {
+      display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px;
+      font-size: 13.5px; line-height: 1.45; cursor: pointer;
+    }
+    .check-item input { margin-top: 3px; width: 17px; height: 17px; accent-color: var(--accent); flex-shrink: 0; }
+    .todo-done { text-decoration: line-through; color: var(--muted); }
+
+    .search-box {
+      display: flex; gap: 6px; padding: 10px 12px; background: var(--panel);
+      border-bottom: 1px solid var(--border); flex-shrink: 0;
+    }
+    .search-box input {
+      flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 9px 12px; font-size: 14px; outline: none;
+    }
+
+    /* Bottom Nav */
+    nav {
+      display: flex; background: var(--panel); border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    nav button {
+      flex: 1; border: none; border-radius: 0; background: transparent;
+      padding: 9px 2px; display: flex; flex-direction: column; align-items: center; gap: 2px;
+      color: var(--muted); font-size: 11px;
+    }
+    nav button.active { color: var(--accent); font-weight: 700; }
+    nav .ico { font-size: 18px; }
+    .hidden { display: none !important; }
+    .toast {
+      position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%);
+      background: #0f172a; border: 1px solid var(--accent); color: #f8fafc;
+      padding: 8px 16px; border-radius: 999px; font-size: 12.5px; z-index: 999;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+    }
+
+    /* Desktop / Wide PC layout (>= 960px) */
+    @media (min-width: 960px) {
+      .app {
+        max-width: 100%;
+        display: grid;
+        grid-template-columns: 220px 1fr;
+        grid-template-rows: 56px 1fr;
+        grid-template-areas:
+          "header header"
+          "nav main";
+      }
+      header { grid-area: header; padding: 0 22px; }
+      nav {
+        grid-area: nav;
+        flex-direction: column;
+        justify-content: flex-start;
+        border-top: none;
+        border-right: 1px solid var(--border);
+        padding: 14px 10px;
+        gap: 6px;
+      }
+      nav button {
+        flex: 0 0 auto;
+        flex-direction: row;
+        justify-content: flex-start;
+        gap: 10px;
+        padding: 11px 14px;
+        border-radius: 10px;
+        font-size: 14px;
+      }
+      nav button.active {
+        background: rgba(56,189,248,0.14);
+        color: var(--accent);
+      }
+      main { grid-area: main; }
+      .messages { padding: 20px 32px; }
+      .msg { max-width: 72%; font-size: 14.5px; }
+      .composer { padding: 12px 24px; }
+      .toolbar { padding: 12px 22px; }
+      .scroll-pane { padding: 18px 24px; }
+
+      /* Split 2-column view for Claude sessions & Calls on PC */
+      #view-claude.active { flex-direction: row; }
+      #claudeListPane {
+        display: flex !important;
+        width: 340px; flex: 0 0 340px !important;
+        border-right: 1px solid var(--border);
+      }
+      #claudeChatPane {
+        display: flex !important;
+        flex: 1 !important;
+      }
+      #backToListBtn { display: none; }
+
+      #view-calls.active {
+        display: grid;
+        grid-template-columns: 360px 1fr;
+        grid-template-rows: auto auto auto 1fr;
+      }
+      #view-calls > .toolbar { grid-column: 1 / -1; }
+      #callSearchBar { grid-column: 1; grid-row: 2; border-right: 1px solid var(--border); }
+      #callStatusBar { grid-column: 1 / -1; grid-row: 3; }
+      #callListPane {
+        display: flex !important;
+        grid-column: 1; grid-row: 4;
+        border-right: 1px solid var(--border);
+      }
+      #callReaderPane {
+        display: flex !important;
+        grid-column: 2; grid-row: 4;
+      }
+      #backToCallListBtn { display: none; }
+      .toast { bottom: 28px; }
+    }
+
+    /* Monthly Calendar View */
+    .cal-header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 12px; gap: 8px;
+    }
+    .cal-title { font-size: 16px; font-weight: 700; color: #f8fafc; }
+    .cal-grid {
+      display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px;
+    }
+    .cal-dow {
+      text-align: center; font-size: 12px; font-weight: 600; color: var(--muted); padding: 4px 0;
+    }
+    .cal-dow.sun { color: #f87171; }
+    .cal-dow.sat { color: #60a5fa; }
+    .cal-cell {
+      min-width: 0; min-height: 90px; background: var(--bg); border: 1px solid var(--border);
+      border-radius: 10px; padding: 7px; cursor: pointer; display: flex; flex-direction: column; gap: 4px;
+      overflow: hidden; transition: border-color 0.15s;
+    }
+    .cal-cell:hover { border-color: var(--accent); }
+    .cal-cell.other { opacity: 0.35; }
+    .cal-cell.today { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .cal-cell.selected { background: #162242; border-color: #818cf8; }
+    .cal-day-num { font-size: 12px; font-weight: 700; color: #cbd5e1; }
+    .cal-chip {
+      font-size: 11px; line-height: 1.35; padding: 3px 6px; border-radius: 6px;
+      background: rgba(56,189,248,0.18); color: #bae6fd;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      overflow: hidden; word-break: break-word;
+    }
+    @media (max-width: 959px) {
+      .cal-cell { min-height: 54px; padding: 4px; }
+      .cal-chip { font-size: 9.5px; padding: 1px 3px; }
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <span class="dot"></span>
+      <span>JarvisHub</span>
+    </div>
+    <div class="header-actions">
+      <button id="proxToggleBtn" class="hidden" title="귀에 대고 말하기 ON/OFF">👂 ON</button>
+      <select id="modelSelect" title="자비스 모델">
+        <option value="openai-codex|gpt-6-sol">GPT-6</option>
+        <option value="anthropic|claude-sonnet-4-6">Claude Sonnet</option>
+        <option value="anthropic|claude-opus-4-6">Claude Opus</option>
+      </select>
+      <button id="newChatBtn">+ 새 대화</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- TAB 1: JARVIS -->
+    <section id="view-jarvis" class="view active">
+      <div class="messages" id="jarvisMsgs">
+        <div class="msg system">Tailscale 직통 연결됨 · 귀에 대고 말하거나 🎤 꾹 눌러 지시해 보세요.</div>
+      </div>
+      <div class="composer">
+        <textarea id="jarvisInput" rows="1" placeholder="자비스에게 지시하기..."></textarea>
+        <button class="mic-btn" id="jarvisMic" title="음성 입력">🎤</button>
+        <button class="btn-accent send-btn" id="jarvisSend">전송</button>
+      </div>
+    </section>
+
+    <!-- TAB 2: LIVE CLAUDE SESSIONS -->
+    <section id="view-claude" class="view">
+      <div id="claudeListPane" style="display:flex; flex-direction:column; flex:1; overflow:hidden;">
+        <div class="toolbar">
+          <span style="font-weight:600; font-size:14px;">살아있는 클로드 세션</span>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <label style="font-size:12px; color:var(--muted); display:flex; align-items:center; gap:4px;">
+              <input type="checkbox" id="showForks" /> fork 포함
+            </label>
+            <button id="refreshSessionsBtn">새로고침</button>
+          </div>
+        </div>
+        <div class="session-list" id="sessionList">
+          <div class="msg system">불러오는 중...</div>
+        </div>
+      </div>
+
+      <div id="claudeChatPane" class="hidden" style="display:flex; flex-direction:column; flex:1; overflow:hidden;">
+        <div class="toolbar">
+          <button id="backToListBtn">← 목록</button>
+          <span id="activeSessionTitle" style="font-weight:700; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1;"></span>
+          <button id="reloadHistoryBtn">↻</button>
+        </div>
+        <div class="messages" id="claudeMsgs"></div>
+        <div class="composer">
+          <textarea id="claudeInput" rows="1" placeholder="살아있는 세션에 직접 지시..."></textarea>
+          <button class="mic-btn" id="claudeMic" title="음성 입력">🎤</button>
+          <button class="btn-accent send-btn" id="claudeSend">전송</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CALLS -->
+    <section id="view-calls" class="view">
+      <div class="toolbar">
+        <span style="font-weight:600; font-size:14px;">📞 통화 타임라인</span>
+        <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
+          <button class="btn-ok hidden" id="latestCallBtn">📞 직전 통화 분석</button>
+          <button class="btn-accent" id="uploadCallBtn">📤 파일 선택</button>
+          <input type="file" id="callFileInput" accept="audio/*,.m4a,.mp3,.wav,.ogg" class="hidden" />
+        </div>
+      </div>
+      <div class="search-box" id="callSearchBar" style="padding:8px 12px;">
+        <input id="callSearchInput" placeholder="상대방 이름, 현장, 날짜 검색..." />
+        <button id="refreshCallsBtn">↻</button>
+      </div>
+      <div id="callStatusBar" style="padding:7px 14px; font-size:12px; color:var(--muted); border-bottom:1px solid var(--border); background:var(--bg);">
+        불러오는 중...
+      </div>
+      <div id="callListPane" class="session-list"></div>
+      <div id="callReaderPane" class="hidden" style="display:flex; flex-direction:column; flex:1; overflow:hidden;">
+        <div class="toolbar">
+          <button id="backToCallListBtn">← 목록</button>
+          <span id="callReaderTitle" style="font-size:13px; font-weight:600; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
+          <button id="swapSpeakersBtn" title="대화 전문의 나 ↔ 상대방 화자 뒤집기" style="font-size:12px;">🔄 화자 뒤집기</button>
+        </div>
+        <div class="scroll-pane">
+          <div id="callAudioWrap" class="hidden" style="margin-bottom:10px; background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:8px 10px;">
+            <div style="font-size:11.5px; color:var(--muted); margin-bottom:5px;">🎧 대화 전문의 <span style="color:var(--accent);font-weight:700;">[00:00]</span> 시각을 누르면 해당 구간부터 바로 재생됩니다</div>
+            <audio id="callAudioPlayer" controls preload="metadata" style="width:100%; height:36px;"></audio>
+          </div>
+          <div id="callChecklistBox" class="checklist-box hidden">
+            <div class="checklist-title">✅ 내 할 일에 등록할 항목만 체크하세요</div>
+            <div style="display:flex; gap:6px; margin-bottom:8px;">
+              <input id="callSiteTagInput" placeholder="현장/프로젝트 태그 (예: 프로젝트A) — 비우면 AI 태그 유지" style="flex:1; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
+            </div>
+            <div id="callChecklistItems"></div>
+            <button class="btn-ok" id="saveSelectedTodosBtn" style="margin-top:8px; width:100%;">📌 선택한 항목 할 일에 등록</button>
+          </div>
+          <div id="callReaderBody" class="md" style="background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:14px; font-size:14px; line-height:1.6;"></div>
+          <details id="glossaryBox" style="margin-top:12px; background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:10px 12px;">
+            <summary style="cursor:pointer; font-size:13px; font-weight:600; color:var(--accent);">✏️ 오타 교정 · 내 용어 사전 학습 (본문 단어 드래그 시 자동 입력)</summary>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px;">
+              <input id="glossWrongInput" placeholder="틀린 단어 (예: 오타예시)" style="flex:1; min-width:110px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
+              <span style="align-self:center; color:var(--muted);">→</span>
+              <input id="glossRightInput" placeholder="올바른 단어 (예: 정답예시)" style="flex:1; min-width:110px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
+              <button class="btn-ok" id="glossSaveBtn">교정+학습</button>
+            </div>
+            <div id="glossChips" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:10px;"></div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: REPORT & TODO & NAS -->
+    <section id="view-tools" class="view">
+      <div class="toolbar">
+        <div style="display:flex; gap:5px; flex-wrap:wrap;">
+          <button class="btn-accent" id="subReportBtn">📅 리포트</button>
+          <button id="subTodoBtn">✅ 할 일</button>
+          <button id="subCalBtn">🗓️ 달력</button>
+          <button id="subNasBtn">🗂️ NAS</button>
+          <button id="subObsBtn">🧠 목차</button>
+        </div>
+        <select id="nasMode" class="hidden">
+          <option value="path">NAS 경로</option>
+          <option value="text">NAS 글자DB</option>
+          <option value="code">품목코드</option>
+          <option value="local_path">💻 내 PC 경로</option>
+          <option value="local_text">💻 내 PC 글자DB</option>
+        </select>
+      </div>
+      <div class="search-box hidden" id="nasSearchBar">
+        <input id="nasQuery" placeholder="예: 프로젝트A, 도면번호..." />
+        <button class="btn-accent" id="nasSearchBtn">검색</button>
+      </div>
+      <div class="search-box hidden" id="todoAddBar">
+        <input id="newTodoInput" placeholder="직접 할 일 추가..." />
+        <button class="btn-ok" id="addTodoBtn">추가</button>
+      </div>
+      <div class="scroll-pane" id="toolsPane">
+        <div id="toolResult" class="md" style="background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:14px; font-size:14px; line-height:1.6;">불러오는 중...</div>
+      </div>
+    </section>
+  </main>
+
+  <nav>
+    <button class="active" data-tab="jarvis"><span class="ico">⚡</span><span>자비스</span></button>
+    <button data-tab="claude"><span class="ico">🤖</span><span>클로드</span></button>
+    <button data-tab="calls"><span class="ico">📞</span><span>통화</span></button>
+    <button data-tab="tools"><span class="ico">📅</span><span>리포트·NAS</span></button>
+  </nav>
+</div>
+
+<script>
+let hermesSessionId = localStorage.getItem('jarvis_hermes_sid') || '';
+let selectedClaudeSession = null;
+let currentCallFileName = '';
+
+function showToast(msg) {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 2000);
+}
+
+async function copyText(txt) {
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast('📋 복사되었습니다!');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    showToast('📋 복사되었습니다!');
+  }
+}
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+// Lightweight clean Markdown renderer with protected Windows paths & numbered item splitting
+function renderMarkdown(md) {
+  const codeBlocks = [];
+  const winPaths = [];
+
+  let text = String(md || '').replace(/```[\w-]*\r?\n([\s\S]*?)```/g, (_, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(code.trimEnd());
+    return `\n@@CODEBLOCK_${idx}@@\n`;
+  });
+
+  // 1. Protect full Windows file paths with ANY extension (dwg, dxf, xlsx, mp4, jpg, hwp, pptx, sldprt, etc.) FIRST
+  text = text.replace(/([A-Za-z]:\\[^\n\r"`<>|]+?\.[A-Za-z0-9]{2,6})(?=\s|$|\d+\.\s|[,)\]}])/g, (_, p) => {
+    const idx = winPaths.length;
+    winPaths.push(p.trim());
+    return `\n@@WINPATH_${idx}@@\n`;
+  });
+
+  // 2. Now safely split glued numbered items outside paths (e.g. "SET2. 쿠팡", never "\2. " or "2026. 12. 1. ")
+  text = text.replace(/([^\n\r\d.\s\\])(\d+\.\s+(?=[가-힣A-Za-z\[(]))/g, '$1\n\n$2');
+
+  const lines = text.split(/\r?\n/);
+  let html = '';
+  let inUl = false;
+  let inTable = false;
+
+  const closeLists = () => {
+    if (inUl) { html += '</ul>'; inUl = false; }
+    if (inTable) { html += '</tbody></table>'; inTable = false; }
+  };
+
+  const inlineFmt = (s) => {
+    let out = escapeHtml(s);
+    out = out.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
+    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    return out;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const cbMatch = line.trim().match(/^@@CODEBLOCK_(\d+)@@$/);
+    if (cbMatch) {
+      closeLists();
+      const rawCode = codeBlocks[Number(cbMatch[1])];
+      const enc = encodeURIComponent(rawCode);
+      html += `<div class="code-wrap"><button class="copy-btn" onclick="copyText(decodeURIComponent('${enc}'))">📋 복사</button><pre>${escapeHtml(rawCode)}</pre></div>`;
+      continue;
+    }
+
+    const wpMatch = line.trim().match(/^@@WINPATH_(\d+)@@$/);
+    if (wpMatch) {
+      closeLists();
+      const p = winPaths[Number(wpMatch[1])];
+      const enc = encodeURIComponent(p);
+      html += `<div class="code-wrap" style="margin:6px 0 10px;"><button class="copy-btn" onclick="copyText(decodeURIComponent('${enc}'))">📋 복사</button><pre style="color:#7dd3fc;">${escapeHtml(p)}</pre></div>`;
+      continue;
+    }
+
+    // Markdown table
+    if (line.trim().startsWith('|') && line.trim().endsWith('|')) {
+      if (inUl) { html += '</ul>'; inUl = false; }
+      const cells = line.trim().slice(1, -1).split('|').map(c => c.trim());
+      if (cells.every(c => /^[-:\s]+$/.test(c))) continue;
+      if (!inTable) {
+        inTable = true;
+        html += '<table><thead><tr>' + cells.map(c => `<th>${inlineFmt(c)}</th>`).join('') + '</tr></thead><tbody>';
+      } else {
+        html += '<tr>' + cells.map(c => `<td>${inlineFmt(c)}</td>`).join('') + '</tr>';
+      }
+      continue;
+    } else if (inTable) {
+      html += '</tbody></table>'; inTable = false;
+    }
+
+    if (/^###\s+/.test(line)) { closeLists(); html += `<h3>${inlineFmt(line.replace(/^###\s+/, ''))}</h3>`; continue; }
+    if (/^##\s+/.test(line))  { closeLists(); html += `<h2>${inlineFmt(line.replace(/^##\s+/, ''))}</h2>`; continue; }
+    if (/^#\s+/.test(line))   { closeLists(); html += `<h1>${inlineFmt(line.replace(/^#\s+/, ''))}</h1>`; continue; }
+    if (/^---+$/.test(line.trim())) { closeLists(); html += '<hr style="border:none;border-top:1px solid var(--border);margin:10px 0;"/>'; continue; }
+
+    if (/^\s*[-*]\s+/.test(line)) {
+      if (!inUl) { html += '<ul>'; inUl = true; }
+      html += `<li>${inlineFmt(line.replace(/^\s*[-*]\s+/, ''))}</li>`;
+      continue;
+    } else if (inUl) {
+      html += '</ul>'; inUl = false;
+    }
+
+    // Clickable Windows path card (Z:\..., D:\..., G:\...)
+    if (/^\s*[A-Za-z]:\\/.test(line)) {
+      closeLists();
+      const p = line.trim().split('\t')[0];
+      const enc = encodeURIComponent(p);
+      html += `<div class="code-wrap" style="margin:6px 0 10px;"><button class="copy-btn" onclick="copyText(decodeURIComponent('${enc}'))">📋 복사</button><pre style="color:#7dd3fc;">${escapeHtml(p)}</pre></div>`;
+      continue;
+    }
+
+    // Numbered item header emphasis
+    if (/^\s*\d+\.\s+/.test(line)) {
+      closeLists();
+      html += `<p style="margin-top:10px; font-weight:600; color:#f1f5f9;">${inlineFmt(line.trim())}</p>`;
+      continue;
+    }
+
+    if (!line.trim()) { html += '<div style="height:5px;"></div>'; continue; }
+    html += `<p>${inlineFmt(line)}</p>`;
+  }
+  closeLists();
+  return html;
+}
+
+// Navigation
+document.querySelectorAll('nav button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.tab;
+    document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + tab));
+    if (tab === 'claude' && !selectedClaudeSession) loadClaudeSessions();
+    if (tab === 'calls') loadCallList();
+    if (tab === 'tools') loadDailyReport();
+  });
+});
+
+function appendMsg(container, role, text) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + role + (role === 'assistant' ? ' md' : '');
+  if (role === 'assistant') div.innerHTML = renderMarkdown(text);
+  else div.textContent = text;
+  container.appendChild(div);
+  container.scrollTop = container.scrollHeight;
+  return div;
+}
+
+// Jarvis chat
+const jarvisMsgs = document.getElementById('jarvisMsgs');
+const jarvisInput = document.getElementById('jarvisInput');
+
+document.querySelectorAll('.chip').forEach(c => {
+  c.addEventListener('click', () => { jarvisInput.value = c.dataset.q; sendJarvis(); });
+});
+
+document.getElementById('newChatBtn').addEventListener('click', () => {
+  hermesSessionId = '';
+  localStorage.removeItem('jarvis_hermes_sid');
+  jarvisMsgs.innerHTML = '';
+  appendMsg(jarvisMsgs, 'system', '새 대화를 시작했습니다.');
+});
+
+async function sendJarvis() {
+  const text = jarvisInput.value.trim();
+  if (!text) return;
+  jarvisInput.value = '';
+  appendMsg(jarvisMsgs, 'user', text);
+  const wait = appendMsg(jarvisMsgs, 'system', '자비스가 작업 중...');
+  const [provider, model] = document.getElementById('modelSelect').value.split('|');
+
+  try {
+    const res = await fetch('/api/hermes/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text, sessionId: hermesSessionId, provider, model }),
+    });
+    const data = await res.json();
+    wait.remove();
+    if (data.sessionId) {
+      hermesSessionId = data.sessionId;
+      localStorage.setItem('jarvis_hermes_sid', hermesSessionId);
+    }
+    appendMsg(jarvisMsgs, 'assistant', data.reply || data.error || '응답 없음');
+  } catch (e) {
+    wait.textContent = '오류: ' + e.message;
+  }
+}
+
+document.getElementById('jarvisSend').addEventListener('click', sendJarvis);
+jarvisInput.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendJarvis(); } });
+
+// Live Claude sessions
+const sessionList = document.getElementById('sessionList');
+const claudeListPane = document.getElementById('claudeListPane');
+const claudeChatPane = document.getElementById('claudeChatPane');
+const claudeMsgs = document.getElementById('claudeMsgs');
+const claudeInput = document.getElementById('claudeInput');
+
+async function loadClaudeSessions() {
+  sessionList.innerHTML = '<div class="msg system">클로드 세션 불러오는 중...</div>';
+  try {
+    const res = await fetch('/api/claude/sessions');
+    const data = await res.json();
+    const showForks = document.getElementById('showForks').checked;
+    const list = (data.sessions || []).filter(s => showForks || !s.isFork);
+    sessionList.innerHTML = '';
+    if (!list.length) { sessionList.innerHTML = '<div class="msg system">실행 중인 클로드 세션이 없습니다.</div>'; return; }
+    for (const s of list) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = `
+        <div class="card-top">
+          <div class="card-title">${escapeHtml(s.name)}</div>
+          <span class="badge ${s.status === 'busy' ? 'busy' : 'idle'}">${s.status}</span>
+        </div>
+        <div class="card-sub">${escapeHtml(s.cwd)}</div>`;
+      card.addEventListener('click', () => openClaudeSession(s));
+      sessionList.appendChild(card);
+    }
+  } catch (e) {
+    sessionList.innerHTML = '<div class="msg system">불러오기 실패: ' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+async function openClaudeSession(s) {
+  selectedClaudeSession = s;
+  claudeListPane.classList.add('hidden');
+  claudeChatPane.classList.remove('hidden');
+  document.getElementById('activeSessionTitle').textContent = s.name;
+  await loadClaudeHistory();
+}
+
+async function loadClaudeHistory() {
+  if (!selectedClaudeSession) return;
+  claudeMsgs.innerHTML = '<div class="msg system">최근 대화 불러오는 중...</div>';
+  try {
+    const res = await fetch('/api/claude/history?id=' + encodeURIComponent(selectedClaudeSession.sessionId));
+    const data = await res.json();
+    claudeMsgs.innerHTML = '';
+    if (!data.messages || !data.messages.length) { appendMsg(claudeMsgs, 'system', '최근 대화 기록이 없습니다.'); return; }
+    for (const m of data.messages) appendMsg(claudeMsgs, m.role === 'user' ? 'user' : 'assistant', m.text);
+  } catch (e) {
+    claudeMsgs.innerHTML = '<div class="msg system">기록 로드 실패: ' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+async function sendToClaude() {
+  if (!selectedClaudeSession) return;
+  const text = claudeInput.value.trim();
+  if (!text) return;
+  claudeInput.value = '';
+  appendMsg(claudeMsgs, 'user', text);
+  const wait = appendMsg(claudeMsgs, 'system', '살아있는 클로드 세션에 전달 후 답장 대기 중...');
+  try {
+    const res = await fetch('/api/claude/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionName: selectedClaudeSession.name, message: text }),
+    });
+    const data = await res.json();
+    wait.remove();
+    appendMsg(claudeMsgs, 'assistant', data.reply || data.error || '응답 없음');
+  } catch (e) {
+    wait.textContent = '전송 오류: ' + e.message;
+  }
+}
+
+document.getElementById('refreshSessionsBtn').addEventListener('click', loadClaudeSessions);
+document.getElementById('showForks').addEventListener('change', loadClaudeSessions);
+document.getElementById('backToListBtn').addEventListener('click', () => {
+  selectedClaudeSession = null;
+  claudeChatPane.classList.add('hidden');
+  claudeListPane.classList.remove('hidden');
+  loadClaudeSessions();
+});
+document.getElementById('reloadHistoryBtn').addEventListener('click', loadClaudeHistory);
+document.getElementById('claudeSend').addEventListener('click', sendToClaude);
+claudeInput.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendToClaude(); } });
+
+// Voice mic: supports (1) Hold-to-Talk -> auto-send on release, (2) Short tap toggle, (3) Proximity ear-to-talk -> auto-send
+const micControllers = {};
+
+function setupMic(btnId, targetInput, autoSendFn, msgContainer) {
+  const btn = document.getElementById(btnId);
+  let recorder = null, chunks = [], streamRef = null;
+  let holdTimer = null, isHoldMode = false, autoSendOnStop = false;
+  let statusBubble = null;
+
+  function setVoiceStatus(text) {
+    if (!msgContainer) return;
+    if (!text) {
+      if (statusBubble) { statusBubble.remove(); statusBubble = null; }
+      return;
+    }
+    if (!statusBubble) {
+      statusBubble = document.createElement('div');
+      statusBubble.className = 'msg system';
+      statusBubble.style.cssText = 'color:#38bdf8; font-weight:600; background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.3); border-radius:12px; padding:7px 14px;';
+      msgContainer.appendChild(statusBubble);
+    }
+    statusBubble.textContent = text;
+    msgContainer.scrollTop = msgContainer.scrollHeight;
+  }
+
+  async function startRec(autoSend) {
+    if (recorder && recorder.state === 'recording') return;
+    autoSendOnStop = autoSend;
+    try {
+      streamRef = await navigator.mediaDevices.getUserMedia({ audio: true });
+      chunks = [];
+      recorder = new MediaRecorder(streamRef);
+      recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+      recorder.onstop = async () => {
+        if (streamRef) { streamRef.getTracks().forEach(t => t.stop()); streamRef = null; }
+        btn.classList.remove('recording');
+        btn.textContent = '⏳';
+        setVoiceStatus('✨ 음성 인식 및 프롬프트 분석 중...');
+        try {
+          const res = await fetch('/api/voice/transcribe', { method: 'POST', body: new Blob(chunks, { type: 'audio/webm' }) });
+          const data = await res.json();
+          setVoiceStatus('');
+          if (data.text) {
+            targetInput.value = (targetInput.value ? targetInput.value + ' ' : '') + data.text;
+            if (autoSendOnStop && autoSendFn) {
+              autoSendFn();
+            } else {
+              targetInput.focus();
+            }
+          } else {
+            showToast('음성을 인식하지 못했습니다.');
+          }
+        } catch (e) {
+          setVoiceStatus('');
+          showToast('음성 변환 오류');
+        }
+        finally { btn.textContent = '🎤'; }
+      };
+      recorder.start();
+      btn.classList.add('recording');
+      btn.textContent = '⏹️';
+      setVoiceStatus('🎙️ 듣는 중... 말씀이 끝나면 귀에서 떼세요');
+    } catch (e) {
+      setVoiceStatus('');
+      showToast('마이크 권한 필요');
+    }
+  }
+
+  function stopRec(forceAutoSend) {
+    if (forceAutoSend !== undefined) autoSendOnStop = forceAutoSend;
+    if (recorder && recorder.state === 'recording') {
+      recorder.stop();
+    }
+  }
+
+  // Push-to-Talk (hold >= 250ms -> release sends automatically) + short tap toggle
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (recorder && recorder.state === 'recording') {
+      isHoldMode = false;
+      stopRec(false);
+      return;
+    }
+    isHoldMode = false;
+    holdTimer = setTimeout(() => {
+      isHoldMode = true;
+      startRec(true);
+    }, 220);
+  });
+
+  const onRelease = () => {
+    if (holdTimer) {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+      if (!isHoldMode) {
+        // Short tap -> start manual toggle recording
+        startRec(false);
+      }
+    } else if (isHoldMode) {
+      isHoldMode = false;
+      stopRec(true);
+    }
+  };
+  btn.addEventListener('pointerup', onRelease);
+  btn.addEventListener('pointercancel', onRelease);
+
+  micControllers[btnId] = { startRec, stopRec };
+}
+setupMic('jarvisMic', jarvisInput, sendJarvis, jarvisMsgs);
+setupMic('claudeMic', claudeInput, sendToClaude, claudeMsgs);
+
+// Proximity sensor ("ear to talk") bridge
+const proxToggleBtn = document.getElementById('proxToggleBtn');
+if (window.AndroidBridge && window.AndroidBridge.getProximityEnabled) {
+  let proxOn = window.AndroidBridge.getProximityEnabled();
+  const updateProxBtn = () => {
+    proxToggleBtn.textContent = proxOn ? '👂 ON' : '👂 OFF';
+    proxToggleBtn.style.opacity = proxOn ? '1' : '0.55';
+  };
+  proxToggleBtn.classList.remove('hidden');
+  updateProxBtn();
+  proxToggleBtn.addEventListener('click', () => {
+    proxOn = !proxOn;
+    window.AndroidBridge.setProximityEnabled(proxOn);
+    updateProxBtn();
+    showToast(proxOn ? '👂 귀에 대고 말하기 켜짐' : '👂 귀에 대고 말하기 꺼짐');
+  });
+}
+
+window.onProximityVoice = (isNear) => {
+  const isClaudeChat = document.getElementById('view-claude').classList.contains('active') && selectedClaudeSession;
+  const ctrl = isClaudeChat ? micControllers['claudeMic'] : micControllers['jarvisMic'];
+  if (!ctrl) return;
+  if (isNear) {
+    // Switch to Jarvis tab if on Calls/Report tab so voice goes straight to Jarvis
+    if (!isClaudeChat && !document.getElementById('view-jarvis').classList.contains('active')) {
+      document.querySelector('nav button[data-tab="jarvis"]').click();
+    }
+    ctrl.startRec(true);
+  } else {
+    ctrl.stopRec(true);
+  }
+};
+
+// Calls tab + Selective To-Do Checklist
+const callListPane = document.getElementById('callListPane');
+const callReaderPane = document.getElementById('callReaderPane');
+const callStatusBar = document.getElementById('callStatusBar');
+const callFileInput = document.getElementById('callFileInput');
+const latestCallBtn = document.getElementById('latestCallBtn');
+const callChecklistBox = document.getElementById('callChecklistBox');
+const callChecklistItems = document.getElementById('callChecklistItems');
+
+const analyzingStems = new Set();
+
+if (window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp()) {
+  // Auto-analysis runs silently after every call in v1.7.0+, so keep manual button hidden for a cleaner header
+  latestCallBtn.classList.add('hidden');
+}
+
+window.onLatestCallStatus = (msg) => { callStatusBar.textContent = msg; };
+window.onLatestCallDone = async (rawJson) => {
+  analyzingStems.clear();
+  try {
+    const data = JSON.parse(rawJson);
+    if (!data.ok) throw new Error(data.error || '분석 실패');
+    callStatusBar.textContent = `✅ 분석 완료! 구글드라이브 저장됨: ${data.fileName}`;
+    // Immediately mark this call as analyzed in cachedTimeline so tapping Back shows "✅ 분석됨" at the same scroll position!
+    const doneStem = String(data.fileName || '').replace(/\.md$/i, '');
+    const hit = cachedTimeline.find(x => x.stem === doneStem);
+    if (hit) {
+      hit.analyzed = true;
+      hit.mdName = data.fileName;
+      const analyzedCnt = cachedTimeline.filter(x => x.analyzed).length;
+      callStatusBar.textContent = `📞 전체 ${cachedTimeline.length}건 · 분석 완료 ${analyzedCnt}건`;
+      renderCallTimeline(document.getElementById('callSearchInput').value);
+    }
+    if (data.content) {
+      showCallContent(data.fileName, data.content);
+    } else {
+      await loadCallList();
+      openCallFile(data.fileName);
+    }
+  } catch (e) {
+    callStatusBar.textContent = '❌ 실패: ' + e.message;
+    renderCallTimeline(document.getElementById('callSearchInput').value);
+  }
+};
+
+function extractActionItems(md) {
+  const m = String(md || '').match(/##\s*결정사항 및 할 일\r?\n([\s\S]*?)(?:\r?\n## |\r?\n---|\s*$)/);
+  if (!m) return [];
+  return m[1]
+    .split(/\r?\n/)
+    .map(l => l
+      .replace(/^\s*(?:[-*]|\d+\.)\s*/, '')
+      .replace(/\*\*/g, '')
+      .replace(/\s*특이사항\s*없음\.?$/, '')
+      .trim())
+    .filter(l => l
+      && !/^(특이사항\s*없음|별도\s*조치\s*없음|없음)\.?$/.test(l)
+      && !/^(합의\s*내용|수량|규격|참고|후속\s*조치\s*\(상대방\))\s*:/.test(l)
+      && !/별도\s*조치는?\s*없/.test(l));
+}
+
+function parseCallDisplay(rawName, fallbackMs) {
+  const stem = String(rawName || '').replace(/\.(md|m4a|mp3|wav|ogg|amr|3gp)$/i, '');
+  let tsMs = fallbackMs || 0;
+  // Parse Galaxy timestamp like _20261201151110027 or _261201_151110
+  const mFull = stem.match(/_(20\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/);
+  if (mFull) {
+    tsMs = new Date(`${mFull[1]}-${mFull[2]}-${mFull[3]}T${mFull[4]}:${mFull[5]}:${mFull[6]}`).getTime();
+  }
+  const cleanName = stem
+    .replace(/^통화\s*녹음\s*/, '')
+    .replace(/_20\d{12,17}$/, '')
+    .replace(/_\d{6}_\d{6}$/, '')
+    .trim() || stem;
+  return { stem, cleanName, tsMs };
+}
+
+function formatDateGroup(ms) {
+  if (!ms) return '날짜 미상';
+  const d = new Date(ms);
+  const now = new Date();
+  const key = (x) => `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}`;
+  const yest = new Date(now.getTime() - 86400000);
+  const label = d.toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' });
+  if (key(d) === key(now)) return `오늘 · ${label}`;
+  if (key(d) === key(yest)) return `어제 · ${label}`;
+  return label;
+}
+
+function formatTimeOnly(ms) {
+  if (!ms) return '';
+  return new Date(ms).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
+}
+
+let cachedTimeline = [];
+
+function formatDurationKo(ms) {
+  const totalSec = Math.round((Number(ms) || 0) / 1000);
+  if (totalSec <= 0) return '';
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return `${h}시간 ${m}분`;
+  if (m > 0) return s > 0 ? `${m}분 ${s}초` : `${m}분`;
+  return `${s}초`;
+}
+
+function renderCallTimeline(filterQ = '') {
+  const q = filterQ.trim().toLowerCase();
+  const filtered = q
+    ? cachedTimeline.filter(item => item.cleanName.toLowerCase().includes(q) || item.stem.toLowerCase().includes(q) || item.dateGroup.toLowerCase().includes(q))
+    : cachedTimeline;
+
+  callListPane.innerHTML = '';
+  if (!filtered.length) {
+    callListPane.innerHTML = '<div class="msg system">표시할 통화 기록이 없습니다.</div>';
+    return;
+  }
+
+  let lastGroup = '';
+  for (const item of filtered) {
+    if (item.dateGroup !== lastGroup) {
+      lastGroup = item.dateGroup;
+      const hdr = document.createElement('div');
+      hdr.style.cssText = 'font-size:12px; font-weight:700; color:var(--accent); padding:10px 4px 4px;';
+      hdr.textContent = lastGroup;
+      callListPane.appendChild(hdr);
+    }
+    const card = document.createElement('div');
+    card.className = 'card';
+    const isBusy = analyzingStems.has(item.stem);
+    const badgeHtml = item.analyzed
+      ? '<span class="badge idle">✅ 분석됨</span>'
+      : isBusy
+        ? '<span class="badge" style="background:rgba(245,158,11,0.22);color:#fbbf24;">⏳ 분석 중...</span>'
+        : '<span class="badge" style="background:rgba(56,189,248,0.18);color:#38bdf8;">✨ 분석</span>';
+    if (isBusy) card.style.opacity = '0.78';
+    const dirIcon = item.dir === 'out'
+      ? '<span title="발신" style="display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:rgba(52,211,153,0.16);color:#34d399;font-size:12px;font-weight:800;margin-right:6px;flex-shrink:0;">↗</span>'
+      : item.dir === 'in'
+        ? '<span title="수신" style="display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:rgba(96,165,250,0.18);color:#60a5fa;font-size:12px;font-weight:800;margin-right:6px;flex-shrink:0;">↙</span>'
+        : '';
+    const durStr = formatDurationKo(item.durationMs);
+    const durPart = durStr ? ` · <span style="color:#cbd5e1;font-weight:600;">${durStr}</span>` : '';
+    card.innerHTML = `
+      <div class="card-top">
+        <div class="card-title" style="display:flex;align-items:center;">${dirIcon}<span>${escapeHtml(item.cleanName)}</span></div>
+        ${badgeHtml}
+      </div>
+      <div class="card-sub">${formatTimeOnly(item.tsMs)}${durPart}${item.analyzed ? ' · 탭하여 요약·대화 보기' : isBusy ? ' · AI 분석 진행 중 (잠시만 기다려 주세요)' : ' · 탭하여 AI 분석'}</div>`;
+    card.addEventListener('click', async () => {
+      if (item.analyzed) {
+        openCallFile(item.mdName);
+      } else if (analyzingStems.has(item.stem)) {
+        showToast('⏳ 이미 분석 중인 통화입니다. 잠시만 기다려 주세요.');
+      } else if (item.localUri && window.AndroidBridge && window.AndroidBridge.uploadCallByUri) {
+        analyzingStems.add(item.stem);
+        callStatusBar.textContent = `⏳ "${item.cleanName}" AI 분석 중...`;
+        showToast(`🎙️ "${item.cleanName}" 분석을 시작합니다...`);
+        renderCallTimeline(document.getElementById('callSearchInput').value);
+        window.AndroidBridge.uploadCallByUri(item.localUri, item.localName);
+      } else if (item.localName) {
+        // PC browser: queue for phone app to analyze automatically (no ADB needed!)
+        try {
+          const res = await fetch('/api/call/analyze-remote', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: item.localName }),
+          });
+          const data = await res.json();
+          if (!data.ok) throw new Error(data.error || '요청 실패');
+          callStatusBar.textContent = `📲 "${item.cleanName}" 분석 예약됨 — 폰에서 JarvisHub 앱을 열면 자동 분석됩니다!`;
+          showToast(`📲 폰 분석 예약 완료! 폰에서 앱을 열면 자동 실행됩니다.`);
+        } catch (e) {
+          callStatusBar.textContent = '❌ 실패: ' + e.message;
+          showToast('❌ ' + e.message);
+        }
+      }
+    });
+    callListPane.appendChild(card);
+  }
+}
+
+async function loadCallList() {
+  callReaderPane.classList.add('hidden');
+  callListPane.classList.remove('hidden');
+  document.getElementById('callSearchBar').classList.remove('hidden');
+  callListPane.innerHTML = '<div class="msg system">통화 타임라인 불러오는 중...</div>';
+
+  const byStem = new Map();
+
+  // 1. Load analyzed transcripts from Google Drive (+ cached phone calls for PC)
+  let serverPhoneCalls = [];
+  try {
+    const res = await fetch('/api/call/list');
+    const data = await res.json();
+    serverPhoneCalls = data.phoneCalls || [];
+    for (const f of (data.files || [])) {
+      const info = parseCallDisplay(f.name, f.mtime);
+      byStem.set(info.stem, {
+        stem: info.stem,
+        cleanName: info.cleanName,
+        tsMs: info.tsMs,
+        dateGroup: formatDateGroup(info.tsMs),
+        analyzed: true,
+        mdName: f.name,
+      });
+    }
+  } catch {}
+
+  // 2. Merge live Galaxy Recordings list (native app) OR synced phone list (PC browser)
+  let localList = [];
+  if (window.AndroidBridge && window.AndroidBridge.listRecentCalls) {
+    try {
+      localList = JSON.parse(window.AndroidBridge.listRecentCalls() || '[]');
+      // Auto-sync to PC server in background so PC browser shows the exact same 300-call timeline
+      if (localList.length) {
+        fetch('/api/call/sync-list', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ calls: localList }),
+        }).catch(() => {});
+        // Also check if PC queued any call for analysis (ADB-free!)
+        fetch('/api/call/pending').then(r => r.json()).then(p => {
+          const q = (p && p.queue) || [];
+          if (!q.length) return;
+          const targetName = q[0];
+          const match = localList.find(x => x.name === targetName);
+          if (match && match.uri && !analyzingStems.has(parseCallDisplay(match.name, match.dateMs).stem)) {
+            fetch('/api/call/pending/clear', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: targetName }),
+            }).catch(() => {});
+            analyzingStems.add(parseCallDisplay(match.name, match.dateMs).stem);
+            showToast(`📲 PC에서 예약한 "${parseCallDisplay(match.name, match.dateMs).cleanName}" 분석을 시작합니다!`);
+            window.AndroidBridge.uploadCallByUri(match.uri, match.name);
+          }
+        }).catch(() => {});
+      }
+    } catch {}
+  } else {
+    localList = serverPhoneCalls;
+  }
+
+  for (const lc of localList) {
+    const info = parseCallDisplay(lc.name, lc.dateMs);
+    if (byStem.has(info.stem)) {
+      const ex = byStem.get(info.stem);
+      ex.localUri = lc.uri || '';
+      ex.localName = lc.name;
+      if (lc.durationMs) ex.durationMs = lc.durationMs;
+      if (lc.dir) ex.dir = lc.dir;
+      if (!ex.tsMs && info.tsMs) { ex.tsMs = info.tsMs; ex.dateGroup = formatDateGroup(info.tsMs); }
+    } else {
+      byStem.set(info.stem, {
+        stem: info.stem,
+        cleanName: info.cleanName,
+        tsMs: info.tsMs,
+        dateGroup: formatDateGroup(info.tsMs),
+        analyzed: false,
+        localUri: lc.uri || '',
+        localName: lc.name,
+        durationMs: lc.durationMs || 0,
+        dir: lc.dir || '',
+      });
+    }
+  }
+
+  cachedTimeline = Array.from(byStem.values()).sort((a, b) => (b.tsMs || 0) - (a.tsMs || 0));
+  const analyzedCnt = cachedTimeline.filter(x => x.analyzed).length;
+  callStatusBar.textContent = `📞 전체 ${cachedTimeline.length}건 · 분석 완료 ${analyzedCnt}건 (미분석 통화를 탭하면 바로 분석됩니다)`;
+  renderCallTimeline(document.getElementById('callSearchInput').value);
+}
+
+let savedCallScrollTop = 0;
+
+function showCallContent(name, content) {
+  if (!callListPane.classList.contains('hidden')) savedCallScrollTop = callListPane.scrollTop;
+  currentCallFileName = String(name || '').replace(/\.md$/, '');
+  callListPane.classList.add('hidden');
+  document.getElementById('callSearchBar').classList.add('hidden');
+  callReaderPane.classList.remove('hidden');
+  document.getElementById('callReaderTitle').textContent = parseCallDisplay(currentCallFileName, 0).cleanName;
+
+  // Separate top metadata (title, engine, archive path) to collapsible footer so Core Summary appears immediately at the top
+  const metaLines = [];
+  const bodyLines = [];
+  let inTopMeta = true;
+  for (const line of String(content || '').split(/\r?\n/)) {
+    if (inTopMeta && (/^#\s+통화 기록:/.test(line) || /^-\s*(일시|길이|분석 엔진|원본 보관|성문 등록 여부):/.test(line) || !line.trim())) {
+      if (line.trim()) metaLines.push(line);
+      continue;
+    }
+    inTopMeta = false;
+    bodyLines.push(line);
+  }
+  const cleanBody = bodyLines.join('\n').trim() || content;
+  let html = renderMarkdown(cleanBody);
+  // Turn [MM:SS] or [HH:MM:SS] timestamps in transcript into clickable audio seek buttons!
+  html = html.replace(/\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]/g, (full, a, b, c) => {
+    const secs = c !== undefined ? (Number(a) * 3600 + Number(b) * 60 + Number(c)) : (Number(a) * 60 + Number(b));
+    return `<button type="button" class="ts-jump-btn" data-sec="${secs}" style="display:inline-block;background:rgba(56,189,248,0.16);color:#38bdf8;border:1px solid rgba(56,189,248,0.35);border-radius:6px;padding:1px 6px;font-size:12px;font-weight:700;cursor:pointer;margin-right:4px;font-family:monospace;">▶ ${full.slice(1, -1)}</button>`;
+  });
+  if (metaLines.length) {
+    html += `<details style="margin-top:16px; border-top:1px solid var(--border); padding-top:10px; font-size:12px; color:var(--muted);"><summary style="cursor:pointer;">ℹ️ 원본 파일 및 분석 정보 보기</summary><div style="margin-top:8px;">${renderMarkdown(metaLines.join('\n'))}</div></details>`;
+  }
+  const readerBody = document.getElementById('callReaderBody');
+  readerBody.innerHTML = html;
+
+  // Bind audio player for this call recording
+  const audioWrap = document.getElementById('callAudioWrap');
+  const audioEl = document.getElementById('callAudioPlayer');
+  if (audioWrap && audioEl && currentCallFileName) {
+    const audioUrl = '/api/call/audio?name=' + encodeURIComponent(currentCallFileName);
+    audioEl.pause();
+    audioEl.src = audioUrl;
+    audioWrap.classList.remove('hidden');
+    audioEl.onerror = () => audioWrap.classList.add('hidden');
+    readerBody.querySelectorAll('.ts-jump-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sec = Math.max(0, Number(btn.dataset.sec || 0) - 1);
+        const seekAndPlay = () => {
+          try { audioEl.currentTime = sec; } catch {}
+          audioEl.play().catch(() => {});
+        };
+        if (audioEl.readyState >= 1) seekAndPlay();
+        else {
+          audioEl.addEventListener('loadedmetadata', seekAndPlay, { once: true });
+          audioEl.load();
+        }
+      });
+    });
+  }
+
+  callChecklistBox.classList.add('hidden');
+  const actions = extractActionItems(content);
+  if (actions.length) {
+    const regKey = 'jarvis_reg_' + currentCallFileName;
+    let registeredSet = new Set();
+    try { registeredSet = new Set(JSON.parse(localStorage.getItem(regKey) || '[]')); } catch {}
+    callChecklistItems.innerHTML = '';
+    actions.forEach((act) => {
+      const isDone = registeredSet.has(act);
+      const lbl = document.createElement('label');
+      lbl.className = 'check-item';
+      lbl.dataset.raw = act;
+      if (isDone) {
+        lbl.style.opacity = '0.6';
+        lbl.innerHTML = `<input type="checkbox" disabled /><span><span class="badge idle" style="margin-right:6px;">✅ 등록됨</span>${escapeHtml(act)}</span>`;
+      } else {
+        lbl.innerHTML = `<input type="checkbox" checked /><span>${escapeHtml(act)}</span>`;
+      }
+      callChecklistItems.appendChild(lbl);
+    });
+    callChecklistBox.classList.remove('hidden');
+  }
+}
+
+async function openCallFile(name) {
+  if (!callListPane.classList.contains('hidden')) savedCallScrollTop = callListPane.scrollTop;
+  currentCallFileName = name.replace(/\.md$/, '');
+  callListPane.classList.add('hidden');
+  document.getElementById('callSearchBar').classList.add('hidden');
+  callReaderPane.classList.remove('hidden');
+  document.getElementById('callReaderTitle').textContent = parseCallDisplay(currentCallFileName, 0).cleanName;
+  document.getElementById('callReaderBody').innerHTML = '불러오는 중...';
+  callChecklistBox.classList.add('hidden');
+
+  const res = await fetch('/api/call/read?name=' + encodeURIComponent(name));
+  const data = await res.json();
+  showCallContent(name, data.content || '');
+}
+
+document.getElementById('callSearchInput').addEventListener('input', (e) => renderCallTimeline(e.target.value));
+document.getElementById('refreshCallsBtn').addEventListener('click', loadCallList);
+
+document.getElementById('saveSelectedTodosBtn').addEventListener('click', async () => {
+  const siteTag = document.getElementById('callSiteTagInput').value.trim();
+  const selectedLabels = Array.from(callChecklistItems.querySelectorAll('label.check-item'))
+    .filter(l => {
+      const cb = l.querySelector('input');
+      return cb && !cb.disabled && cb.checked;
+    });
+  const checked = selectedLabels.map(l => {
+    let txt = (l.dataset.raw || l.querySelector('span').textContent).trim();
+    if (siteTag) {
+      txt = txt.replace(/^\[[^\]]+\]\s*/, '');
+      txt = `[${siteTag}] ${txt}`;
+    }
+    return txt;
+  });
+  if (!checked.length) { showToast('새로 등록할 체크 항목이 없습니다.'); return; }
+  const res = await fetch('/api/todos/add', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items: checked, source: currentCallFileName }),
+  });
+  const data = await res.json();
+  if (data.ok) {
+    const regKey = 'jarvis_reg_' + currentCallFileName;
+    let registeredSet = new Set();
+    try { registeredSet = new Set(JSON.parse(localStorage.getItem(regKey) || '[]')); } catch {}
+    selectedLabels.forEach(l => {
+      const raw = l.dataset.raw || '';
+      if (raw) registeredSet.add(raw);
+      const cb = l.querySelector('input');
+      cb.checked = false;
+      cb.disabled = true;
+      l.style.opacity = '0.6';
+      const badgeTxt = data.calendarCount ? '✅ 캘린더·할일 등록됨' : '✅ 할일 등록됨';
+      l.querySelector('span').innerHTML = `<span class="badge idle" style="margin-right:6px;">${badgeTxt}</span>${escapeHtml(raw)}`;
+    });
+    localStorage.setItem(regKey, JSON.stringify(Array.from(registeredSet)));
+    document.getElementById('callSiteTagInput').value = '';
+    const extra = data.calendarCount ? ` (구글 캘린더 ${data.calendarCount}건 자동 등록!)` : '';
+    showToast(`✅ ${data.added}개 항목을 등록했습니다!${extra}`);
+  }
+});
+
+document.getElementById('backToCallListBtn').addEventListener('click', () => {
+  const audioEl = document.getElementById('callAudioPlayer');
+  if (audioEl) audioEl.pause();
+  callReaderPane.classList.add('hidden');
+  callListPane.classList.remove('hidden');
+  document.getElementById('callSearchBar').classList.remove('hidden');
+  requestAnimationFrame(() => { callListPane.scrollTop = savedCallScrollTop; });
+});
+
+document.getElementById('swapSpeakersBtn').addEventListener('click', async () => {
+  if (!currentCallFileName) return;
+  const btn = document.getElementById('swapSpeakersBtn');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const origTxt = btn.textContent;
+  btn.textContent = '⏳ 재요약 중...';
+  try {
+    const res = await fetch('/api/call/swap-speakers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: currentCallFileName }),
+    });
+    const data = await res.json();
+    if (!data.ok) { showToast('❌ ' + (data.error || '뒤집기 실패')); return; }
+    showCallContent(currentCallFileName, data.content || '');
+    showToast('🔄 화자 뒤집기 + 핵심 요약·체크리스트 재반영 완료!');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origTxt;
+  }
+});
+
+// Self-learning typo correction glossary
+async function loadGlossaryChips() {
+  const wrap = document.getElementById('glossChips');
+  if (!wrap) return;
+  try {
+    const res = await fetch('/api/glossary');
+    const data = await res.json();
+    const entries = Object.entries(data.items || {});
+    if (!entries.length) {
+      wrap.innerHTML = '<span style="font-size:11.5px;color:var(--muted);">아직 등록된 교정 단어가 없습니다.</span>';
+      return;
+    }
+    wrap.innerHTML = '';
+    for (const [w, r] of entries) {
+      const chip = document.createElement('span');
+      chip.style.cssText = 'display:inline-flex;align-items:center;gap:5px;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.3);color:#e2e8f0;border-radius:999px;padding:3px 9px;font-size:12px;';
+      chip.innerHTML = `<span style="color:#fda4af;text-decoration:line-through;">${escapeHtml(w)}</span><span>→</span><strong style="color:#86efac;">${escapeHtml(r)}</strong><button style="background:none;border:none;color:var(--muted);cursor:pointer;padding:0 2px;font-size:12px;">×</button>`;
+      chip.querySelector('button').addEventListener('click', async () => {
+        await fetch('/api/glossary/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ wrong: w }),
+        });
+        loadGlossaryChips();
+      });
+      wrap.appendChild(chip);
+    }
+  } catch {}
+}
+
+document.getElementById('callReaderBody').addEventListener('mouseup', () => {
+  const sel = (window.getSelection ? window.getSelection().toString() : '').trim();
+  if (sel && sel.length <= 24 && !sel.includes('\n')) {
+    document.getElementById('glossWrongInput').value = sel;
+    document.getElementById('glossaryBox').open = true;
+  }
+});
+
+document.getElementById('glossSaveBtn').addEventListener('click', async () => {
+  const wrong = document.getElementById('glossWrongInput').value.trim();
+  const right = document.getElementById('glossRightInput').value.trim();
+  if (!wrong || !right) { showToast('틀린 단어와 올바른 단어를 모두 입력해 주세요.'); return; }
+  const res = await fetch('/api/glossary/add', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ wrong, right, callFileName: currentCallFileName }),
+  });
+  const data = await res.json();
+  if (!data.ok) { showToast('❌ ' + (data.error || '실패')); return; }
+  document.getElementById('glossWrongInput').value = '';
+  document.getElementById('glossRightInput').value = '';
+  if (data.content) showCallContent(currentCallFileName, data.content);
+  loadGlossaryChips();
+  showToast(`✅ "${wrong}" → "${right}" (${data.replacedCount || 0}건 즉시 수정 + 사전에 학습됨!)`);
+});
+loadGlossaryChips();
+
+document.getElementById('uploadCallBtn').addEventListener('click', () => callFileInput.click());
+callFileInput.addEventListener('change', async () => {
+  const file = callFileInput.files[0];
+  if (!file) return;
+  callFileInput.value = '';
+  callStatusBar.textContent = `⏳ "${file.name}" 분석 중...`;
+  try {
+    const res = await fetch('/api/call/upload?filename=' + encodeURIComponent(file.name), { method: 'POST', body: file });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '분석 실패');
+    callStatusBar.textContent = `✅ 완료: ${data.fileName}`;
+    await loadCallList();
+    openCallFile(data.fileName);
+  } catch (e) { callStatusBar.textContent = '❌ 실패: ' + e.message; }
+});
+
+// TAB 4: Daily Report / Todos / NAS / Obsidian
+const toolResult = document.getElementById('toolResult');
+const nasSearchBar = document.getElementById('nasSearchBar');
+const todoAddBar = document.getElementById('todoAddBar');
+const nasMode = document.getElementById('nasMode');
+const subBtns = ['subReportBtn', 'subTodoBtn', 'subCalBtn', 'subNasBtn', 'subObsBtn'];
+
+let calYear = new Date().getFullYear();
+let calMonth = new Date().getMonth(); // 0-indexed
+let calSelectedDate = new Date().toISOString().slice(0, 10);
+
+async function loadCalendarView() {
+  setSubTab('subCalBtn');
+  toolResult.innerHTML = '🗓️ 달력 불러오는 중...';
+  const monthStart = new Date(calYear, calMonth - 1, 1).toISOString();
+  const monthEnd = new Date(calYear, calMonth + 2, 0, 23, 59, 59).toISOString();
+  const [todoRes, calRes] = await Promise.all([
+    fetch('/api/todos').then(r => r.json()).catch(() => ({ items: [] })),
+    fetch(`/api/calendar/events?start=${encodeURIComponent(monthStart)}&end=${encodeURIComponent(monthEnd)}`).then(r => r.json()).catch(() => ({ events: [] })),
+  ]);
+  const items = todoRes.items || [];
+  const gEvents = calRes.events || [];
+
+  // Map YYYY-MM-DD -> todo + google calendar items (deduplicated)
+  const byDate = new Map();
+  const seenKeys = new Set();
+  for (const it of items) {
+    const dKey = it.due ? it.due.slice(0, 10) : '';
+    if (dKey) {
+      if (!byDate.has(dKey)) byDate.set(dKey, []);
+      byDate.get(dKey).push(it);
+      const norm = it.text.replace(/\[기한:[^\]]+\]/g, '').replace(/\*\([^)]+\)\*$/g, '').replace(/\s+/g, '').slice(0, 24);
+      seenKeys.add(`${dKey}|${norm}`);
+    }
+  }
+  for (const ev of gEvents) {
+    const dKey = ev.date || '';
+    if (!dKey) continue;
+    const cleanTitle = String(ev.title || '').replace(/^\[자비스\]\s*/, '').trim();
+    const norm = cleanTitle.replace(/\s+/g, '').slice(0, 24);
+    if (seenKeys.has(`${dKey}|${norm}`)) continue;
+    if (!byDate.has(dKey)) byDate.set(dKey, []);
+    byDate.get(dKey).push({
+      isGCal: true,
+      text: cleanTitle,
+      due: ev.startTime ? `${dKey} ${ev.startTime}` : dKey,
+      location: ev.location || '',
+    });
+  }
+
+  const firstDay = new Date(calYear, calMonth, 1);
+  const startDow = firstDay.getDay();
+  const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+  const prevDays = new Date(calYear, calMonth, 0).getDate();
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  toolResult.innerHTML = '';
+
+  // Header
+  const hdr = document.createElement('div');
+  hdr.className = 'cal-header';
+  hdr.innerHTML = `
+    <div style="display:flex; gap:6px; align-items:center;">
+      <button id="calPrevBtn">◀</button>
+      <span class="cal-title">${calYear}년 ${calMonth + 1}월</span>
+      <button id="calNextBtn">▶</button>
+    </div>
+    <button id="calTodayBtn">오늘</button>
+  `;
+  toolResult.appendChild(hdr);
+  hdr.querySelector('#calPrevBtn').addEventListener('click', () => { calMonth--; if (calMonth < 0) { calMonth = 11; calYear--; } loadCalendarView(); });
+  hdr.querySelector('#calNextBtn').addEventListener('click', () => { calMonth++; if (calMonth > 11) { calMonth = 0; calYear++; } loadCalendarView(); });
+  hdr.querySelector('#calTodayBtn').addEventListener('click', () => {
+    const n = new Date(); calYear = n.getFullYear(); calMonth = n.getMonth(); calSelectedDate = todayStr; loadCalendarView();
+  });
+
+  // Grid
+  const grid = document.createElement('div');
+  grid.className = 'cal-grid';
+  ['일','월','화','수','목','금','토'].forEach((d, idx) => {
+    const el = document.createElement('div');
+    el.className = 'cal-dow' + (idx === 0 ? ' sun' : idx === 6 ? ' sat' : '');
+    el.textContent = d;
+    grid.appendChild(el);
+  });
+
+  const pad2 = n => String(n).padStart(2, '0');
+  const totalCells = Math.ceil((startDow + daysInMonth) / 7) * 7;
+
+  for (let i = 0; i < totalCells; i++) {
+    let y = calYear, m = calMonth, day = 0, isOther = false;
+    if (i < startDow) {
+      isOther = true; m = calMonth - 1; if (m < 0) { m = 11; y--; }
+      day = prevDays - startDow + 1 + i;
+    } else if (i >= startDow + daysInMonth) {
+      isOther = true; m = calMonth + 1; if (m > 11) { m = 0; y++; }
+      day = i - (startDow + daysInMonth) + 1;
+    } else {
+      day = i - startDow + 1;
+    }
+    const dateStr = `${y}-${pad2(m + 1)}-${pad2(day)}`;
+    const cell = document.createElement('div');
+    cell.className = 'cal-cell'
+      + (isOther ? ' other' : '')
+      + (dateStr === todayStr ? ' today' : '')
+      + (dateStr === calSelectedDate ? ' selected' : '');
+
+    const num = document.createElement('div');
+    num.className = 'cal-day-num';
+    num.textContent = day;
+    cell.appendChild(num);
+
+    const dayTodos = byDate.get(dateStr) || [];
+    dayTodos.slice(0, 3).forEach(t => {
+      const chip = document.createElement('div');
+      chip.className = 'cal-chip';
+      if (t.isGCal) chip.style.cssText = 'background:rgba(139,92,246,0.22);color:#c4b5fd;';
+      const label = (t.isGCal ? '📅 ' : '') + t.text.replace(/\[기한:[^\]]+\]/g, '').replace(/\*\([^)]+\)\*$/g, '').trim();
+      chip.textContent = label;
+      cell.appendChild(chip);
+    });
+    if (dayTodos.length > 3) {
+      const more = document.createElement('div');
+      more.style.cssText = 'font-size:10px;color:var(--muted);';
+      more.textContent = `+${dayTodos.length - 3}건 더`;
+      cell.appendChild(more);
+    }
+
+    cell.addEventListener('click', () => {
+      calSelectedDate = dateStr;
+      loadCalendarView();
+    });
+    grid.appendChild(cell);
+  }
+  toolResult.appendChild(grid);
+
+  // Selected date details & quick add
+  const detailBox = document.createElement('div');
+  detailBox.style.cssText = 'margin-top:16px; padding-top:12px; border-top:1px solid var(--border);';
+  const selTodos = byDate.get(calSelectedDate) || [];
+  detailBox.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+    <strong style="color:var(--accent);">📌 ${calSelectedDate} 일정 (${selTodos.length}건)</strong>
+  </div>`;
+
+  const addRow = document.createElement('div');
+  addRow.style.cssText = 'display:flex; gap:6px; margin-bottom:10px;';
+  addRow.innerHTML = `<input id="calQuickInput" placeholder="${calSelectedDate}에 할 일 추가..." style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:13px;outline:none;" /><button class="btn-ok" id="calQuickAddBtn">추가</button>`;
+  detailBox.appendChild(addRow);
+  const doQuickAdd = async () => {
+    const v = addRow.querySelector('#calQuickInput').value.trim();
+    if (!v) return;
+    await fetch('/api/todos/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [`${v} [기한: ${calSelectedDate}]`] }),
+    });
+    showToast(`✅ ${calSelectedDate} 일정에 추가했습니다!`);
+    loadCalendarView();
+  };
+  addRow.querySelector('#calQuickAddBtn').addEventListener('click', doQuickAdd);
+  addRow.querySelector('#calQuickInput').addEventListener('keydown', e => { if (e.key === 'Enter') doQuickAdd(); });
+
+  if (!selTodos.length) {
+    const p = document.createElement('p');
+    p.style.cssText = 'color:var(--muted); font-size:13px;';
+    p.textContent = '이 날짜에 등록된 할 일이 없습니다.';
+    detailBox.appendChild(p);
+  } else {
+    for (const it of selTodos) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px solid #1e293b;';
+      let cleanTxt = it.text.replace(/\[기한:[^\]]+\]/g, '').replace(/\*\([^)]+\)\*$/g, '').trim();
+      const timePart = it.due && it.due.length > 10 ? `<span style="color:#fbbf24;font-size:11.5px;margin-right:6px;">${escapeHtml(it.due.slice(11))}</span>` : '';
+      if (it.isGCal) {
+        const locPart = it.location ? `<span style="color:var(--muted);font-size:11px;margin-left:6px;">📍 ${escapeHtml(it.location)}</span>` : '';
+        row.innerHTML = `<div style="flex:1;font-size:13.5px;"><span class="badge" style="background:rgba(139,92,246,0.22);color:#c4b5fd;margin-right:6px;">📅 구글캘린더</span>${timePart}${escapeHtml(cleanTxt)}${locPart}</div>`;
+        detailBox.appendChild(row);
+        continue;
+      }
+      const lbl = document.createElement('label');
+      lbl.className = 'check-item';
+      lbl.style.flex = '1';
+      lbl.innerHTML = `<input type="checkbox" /><span>${timePart}${escapeHtml(cleanTxt)}</span>`;
+      lbl.querySelector('input').addEventListener('change', async () => {
+        await fetch('/api/todos/complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idx: it.idx }),
+        });
+        showToast('✅ 완료 처리됐습니다!');
+        loadCalendarView();
+      });
+      const calBtn = document.createElement('button');
+      calBtn.textContent = '📅';
+      calBtn.style.cssText = 'padding:4px 8px; font-size:13px;';
+      calBtn.addEventListener('click', () => openCalendarLink(it.text));
+      row.appendChild(lbl);
+      row.appendChild(calBtn);
+      detailBox.appendChild(row);
+    }
+  }
+  toolResult.appendChild(detailBox);
+}
+
+document.getElementById('subCalBtn').addEventListener('click', loadCalendarView);
+
+function setSubTab(activeId) {
+  subBtns.forEach(id => document.getElementById(id).classList.toggle('btn-accent', id === activeId));
+  nasSearchBar.classList.toggle('hidden', activeId !== 'subNasBtn');
+  nasMode.classList.toggle('hidden', activeId !== 'subNasBtn');
+  todoAddBar.classList.toggle('hidden', activeId !== 'subTodoBtn');
+}
+
+async function loadDailyReport() {
+  setSubTab('subReportBtn');
+  toolResult.innerHTML = '📅 일일 리포트 취합 중...';
+  const res = await fetch('/api/report/daily');
+  const data = await res.json();
+  toolResult.innerHTML = renderMarkdown(data.markdown || '리포트 없음');
+}
+
+function openCalendarLink(rawText) {
+  const dm = String(rawText).match(/\[기한:\s*(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}):(\d{2}))?\]/);
+  const cleanTitle = String(rawText).replace(/\[기한:[^\]]+\]/g, '').replace(/\*\(출처:[^)]+\)\*/g, '').trim();
+  let url = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent('[자비스] ' + cleanTitle)}`;
+  if (dm) {
+    const d = dm[1].replace(/-/g, '');
+    if (dm[2] && dm[3]) {
+      const hh = dm[2], mm = dm[3];
+      const endH = String(Math.min(23, Number(hh) + 1)).padStart(2, '0');
+      url += `&dates=${d}T${hh}${mm}00/${d}T${endH}${mm}00`;
+    } else {
+      url += `&dates=${d}/${d}`;
+    }
+  }
+  window.open(url, '_blank');
+}
+
+async function loadTodos() {
+  setSubTab('subTodoBtn');
+  toolResult.innerHTML = '✅ 할 일 불러오는 중...';
+  const res = await fetch('/api/todos');
+  const data = await res.json();
+  toolResult.innerHTML = '';
+
+  const info = document.createElement('div');
+  info.style.cssText = 'font-size:11.5px; color:var(--muted); margin-bottom:8px;';
+  info.textContent = '☁️ 구글드라이브(할일목록.md) · 옵시디언 실시간 동기화 (체크 시 자동 완료 이동)';
+  toolResult.appendChild(info);
+
+  if (!data.items || !data.items.length) {
+    const empty = document.createElement('p');
+    empty.style.color = 'var(--muted)';
+    empty.textContent = '진행 중인 할 일이 없습니다! 위에서 추가하거나 통화 분석 후 체크해서 등록해 보세요.';
+    toolResult.appendChild(empty);
+  } else {
+    for (const it of data.items) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex; align-items:flex-start; gap:8px; justify-content:space-between; padding:6px 0; border-bottom:1px solid #1e293b;';
+      const lbl = document.createElement('label');
+      lbl.className = 'check-item';
+      lbl.style.flex = '1';
+      const dueBadge = it.due ? `<span style="display:inline-block;background:rgba(251,191,36,0.18);color:#fbbf24;font-size:11px;padding:1px 6px;border-radius:6px;margin-right:6px;">~${escapeHtml(it.due)}</span>` : '';
+      let cleanTxt = it.text.replace(/\[기한:[^\]]+\]/g, '').trim();
+      let siteBadge = '';
+      const sm = cleanTxt.match(/^\[([^\]]+)\]\s*/);
+      if (sm) {
+        siteBadge = `<span style="display:inline-block;background:rgba(56,189,248,0.18);color:#38bdf8;font-size:11px;font-weight:700;padding:1px 7px;border-radius:6px;margin-right:6px;">${escapeHtml(sm[1])}</span>`;
+        cleanTxt = cleanTxt.slice(sm[0].length);
+      }
+      let sourceHtml = '';
+      const srcM = cleanTxt.match(/\*\(([^)]+)\)\*$/);
+      if (srcM) {
+        sourceHtml = ` <span style="font-size:11.5px;color:var(--muted);">(${escapeHtml(srcM[1])})</span>`;
+        cleanTxt = cleanTxt.slice(0, srcM.index).trim();
+      }
+      lbl.innerHTML = `<input type="checkbox" /><span>${siteBadge}${dueBadge}${escapeHtml(cleanTxt)}${sourceHtml}</span>`;
+      lbl.querySelector('input').addEventListener('change', async () => {
+        await fetch('/api/todos/complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idx: it.idx }),
+        });
+        showToast('✅ 완료! 구글드라이브 할 일 목록에서 제거됐습니다.');
+        loadTodos();
+      });
+      const calBtn = document.createElement('button');
+      calBtn.textContent = '📅';
+      calBtn.title = '구글 캘린더에 등록';
+      calBtn.style.cssText = 'padding:4px 8px; font-size:13px; flex-shrink:0;';
+      calBtn.addEventListener('click', () => openCalendarLink(it.text));
+      const delBtn = document.createElement('button');
+      delBtn.textContent = '🗑️';
+      delBtn.title = '삭제';
+      delBtn.style.cssText = 'padding:4px 7px; font-size:12px; flex-shrink:0; opacity:0.75;';
+      delBtn.addEventListener('click', async () => {
+        await fetch('/api/todos/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ list: 'active', idx: it.idx }),
+        });
+        showToast('🗑️ 삭제했습니다.');
+        loadTodos();
+      });
+      row.appendChild(lbl);
+      row.appendChild(calBtn);
+      row.appendChild(delBtn);
+      toolResult.appendChild(row);
+    }
+  }
+
+  if (data.doneItems && data.doneItems.length) {
+    const doneTitle = document.createElement('h3');
+    doneTitle.textContent = `최근 완료 (${data.doneItems.length}건)`;
+    doneTitle.style.marginTop = '16px';
+    toolResult.appendChild(doneTitle);
+    for (const d of data.doneItems) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:6px; padding:4px 0; font-size:12.5px; color:var(--muted);';
+      row.innerHTML = `<span class="todo-done" style="flex:1;">${escapeHtml(d.text)}</span>`;
+      const undo = document.createElement('button');
+      undo.textContent = '복구';
+      undo.style.cssText = 'padding:3px 7px; font-size:11px;';
+      undo.addEventListener('click', async () => {
+        await fetch('/api/todos/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: d.text }),
+        });
+        showToast('↩️ 진행 중 목록으로 복구했습니다.');
+        loadTodos();
+      });
+      const delDone = document.createElement('button');
+      delDone.textContent = '🗑️';
+      delDone.style.cssText = 'padding:3px 6px; font-size:11px; opacity:0.7;';
+      delDone.addEventListener('click', async () => {
+        await fetch('/api/todos/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ list: 'done', text: d.text }),
+        });
+        loadTodos();
+      });
+      row.appendChild(undo);
+      row.appendChild(delDone);
+      toolResult.appendChild(row);
+    }
+  }
+}
+
+document.getElementById('addTodoBtn').addEventListener('click', async () => {
+  const inp = document.getElementById('newTodoInput');
+  const v = inp.value.trim();
+  if (!v) return;
+  inp.value = '';
+  await fetch('/api/todos/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: [v] }) });
+  loadTodos();
+});
+document.getElementById('newTodoInput').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('addTodoBtn').click(); });
+
+document.getElementById('subReportBtn').addEventListener('click', loadDailyReport);
+document.getElementById('subTodoBtn').addEventListener('click', loadTodos);
+document.getElementById('subNasBtn').addEventListener('click', () => {
+  setSubTab('subNasBtn');
+  toolResult.innerHTML = '<p style="color:var(--muted)">설계 NAS 검색어를 입력하세요. 결과 경로를 터치하면 바로 복사됩니다!</p>';
+});
+document.getElementById('subObsBtn').addEventListener('click', async () => {
+  setSubTab('subObsBtn');
+  toolResult.innerHTML = '옵시디언 목차 불러오는 중...';
+  const res = await fetch('/api/obsidian/index');
+  const data = await res.json();
+  toolResult.innerHTML = renderMarkdown(data.content || '내용 없음');
+});
+
+async function runNasSearch() {
+  const q = document.getElementById('nasQuery').value.trim();
+  if (!q) return;
+  toolResult.innerHTML = '설계 NAS 검색 중...';
+  const res = await fetch(`/api/nas/search?mode=${encodeURIComponent(nasMode.value)}&q=${encodeURIComponent(q)}`);
+  const data = await res.json();
+  toolResult.innerHTML = renderMarkdown(data.output || '검색 결과 없음');
+}
+document.getElementById('nasSearchBtn').addEventListener('click', runNasSearch);
+document.getElementById('nasQuery').addEventListener('keydown', e => { if (e.key === 'Enter') runNasSearch(); });
+
+// Native Android back button handler
+window.handleAppBack = () => {
+  if (document.getElementById('view-claude').classList.contains('active') && selectedClaudeSession) {
+    document.getElementById('backToListBtn').click();
+    return true;
+  }
+  if (document.getElementById('view-calls').classList.contains('active') && !callReaderPane.classList.contains('hidden')) {
+    document.getElementById('backToCallListBtn').click();
+    return true;
+  }
+  if (!document.getElementById('view-jarvis').classList.contains('active')) {
+    document.querySelector('nav button[data-tab="jarvis"]').click();
+    return true;
+  }
+  return false;
+};
+
+// Auto-trigger latest call analysis when launched from Home Screen Widget
+const urlParams = new URLSearchParams(location.search);
+if (urlParams.get('action') === 'latest_call') {
+  document.querySelector('nav button[data-tab="calls"]').click();
+  setTimeout(() => {
+    if (window.AndroidBridge && window.AndroidBridge.uploadLatestCall) {
+      window.AndroidBridge.uploadLatestCall();
+    }
+  }, 600);
+}
+</script>
+</body>
+</html>
