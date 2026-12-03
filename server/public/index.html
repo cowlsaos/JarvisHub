@@ -1588,6 +1588,7 @@ function renderCallTimeline(filterQ = '') {
 }
 
 async function loadCallList() {
+  attachOngoingNativeRecordingIfAny();
   callReaderPane.classList.add('hidden');
   callListPane.classList.remove('hidden');
   document.getElementById('callSearchBar').classList.remove('hidden');
@@ -2055,6 +2056,43 @@ function stopMeetingMeters() {
   meetingAudioMeters.classList.add('hidden');
   meterSysBar.style.width = '0%';
   meterMicBar.style.width = '0%';
+}
+
+async function attachOngoingNativeRecordingIfAny(opts = {}) {
+  if (meetingNativeActive) return;
+  try {
+    const sr = await fetch('/api/meeting/native/status');
+    const sd = await sr.json();
+    if (!sd || !sd.recording) return;
+    meetingNativeActive = true;
+    const modeSel = document.getElementById('meetingModeSelect');
+    if (modeSel) modeSel.value = 'native_zoom';
+    meetingRecBox.classList.remove('hidden');
+    meetingAudioMeters.classList.remove('hidden');
+    meterMicLabel.textContent = '🎤 내 마이크 (WASAPI)';
+    const fmt = (sec) => `${String(Math.floor((sec || 0) / 60)).padStart(2, '0')}:${String((sec || 0) % 60).padStart(2, '0')}`;
+    meetingRecActionBtn.disabled = false;
+    meetingRecActionBtn.textContent = `⏹ ${fmt(sd.elapsedSec)} 종료·저장`;
+    if (opts.showToastOnAttach) showToast(`🔴 진행 중인 줌 녹화(${fmt(sd.elapsedSec)})에 다시 연결되었습니다!`);
+    if (meetingNativePollId) clearInterval(meetingNativePollId);
+    meetingNativePollId = setInterval(async () => {
+      try {
+        const r2 = await fetch('/api/meeting/native/status');
+        const d2 = await r2.json();
+        if (!d2.recording) {
+          clearInterval(meetingNativePollId);
+          meetingNativePollId = null;
+          meetingNativeActive = false;
+          stopMeetingMeters();
+          meetingRecActionBtn.textContent = '🔴 녹음 시작';
+          return;
+        }
+        meetingRecActionBtn.textContent = `⏹ ${fmt(d2.elapsedSec)} 종료·저장`;
+        meterSysBar.style.width = Math.min(100, d2.sys || 0) + '%';
+        meterMicBar.style.width = Math.min(100, d2.mic || 0) + '%';
+      } catch {}
+    }, 500);
+  } catch {}
 }
 
 document.getElementById('meetingRecToggleBtn').addEventListener('click', () => {
@@ -3501,6 +3539,7 @@ setTimeout(() => {
 }, 120);
 
 // Auto-trigger deep links from Android Notification / Home Screen Widget
+setTimeout(() => attachOngoingNativeRecordingIfAny({ showToastOnAttach: true }), 200);
 const urlParams = new URLSearchParams(location.search);
 const initTab = urlParams.get('tab');
 if (initTab === 'call_review') {
