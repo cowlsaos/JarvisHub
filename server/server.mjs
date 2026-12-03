@@ -732,6 +732,7 @@ const MIME = {
   '.gif': 'image/gif',
   '.bmp': 'image/bmp',
   '.pdf': 'application/pdf',
+  '.wav': 'audio/wav',
   '.ico': 'image/x-icon',
   '.apk': 'application/vnd.android.package-archive',
 };

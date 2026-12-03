@@ -11,12 +11,19 @@ function parseArgs(argv) {
   const out = {
     text: '어서 오십시오. 모든 시스템이 정상 가동 중입니다.',
     out: path.join(__dirname, 'public', 'jarvis_boot_mix.wav'),
+    envOut: '',
     voice: 'Orus',
+    envOnly: false,
   };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--text' && argv[i + 1]) out.text = argv[++i];
     else if (argv[i] === '--out' && argv[i + 1]) out.out = argv[++i];
+    else if (argv[i] === '--env-out' && argv[i + 1]) out.envOut = argv[++i];
     else if (argv[i] === '--voice' && argv[i + 1]) out.voice = argv[++i];
+    else if (argv[i] === '--env-only') out.envOnly = true;
+  }
+  if (!out.envOut) {
+    out.envOut = path.join(path.dirname(out.out), 'jarvis_boot_env.json');
   }
   return out;
 }
@@ -319,23 +326,62 @@ function encodeStereoWav16(L, R) {
   return buf;
 }
 
+function computeWavEnvelope60fps(wavBuf) {
+  if (!wavBuf || wavBuf.length <= 44) return [];
+  const dataBytes = wavBuf.length - 44;
+  const totalFrames = Math.floor(dataBytes / 4);
+  const bucketFrames = 800; // 48000 / 60 = 800 frames per 1/60s bucket
+  const raw = [];
+  let maxRms = 0.001;
+  for (let start = 0; start < totalFrames; start += bucketFrames) {
+    const end = Math.min(totalFrames, start + bucketFrames);
+    let sumSq = 0;
+    const count = Math.max(1, end - start);
+    for (let f = start; f < end; f++) {
+      const pos = 44 + f * 4;
+      const l = wavBuf.readInt16LE(pos) / 32768;
+      const r = wavBuf.readInt16LE(pos + 2) / 32768;
+      const m = (l + r) * 0.5;
+      sumSq += m * m;
+    }
+    const rms = Math.sqrt(sumSq / count);
+    if (rms > maxRms) maxRms = rms;
+    raw.push(rms);
+  }
+  return raw.map(v => Math.min(100, Math.round(Math.pow(v / maxRms, 0.72) * 100)));
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  let voiceSource = 'gemini-3.8-flash-tts';
-  let voiceMono;
-  try {
-    voiceMono = await fetchGeminiTtsMono(opts.text, opts.voice);
-  } catch (err) {
-    console.warn(`[TTS Fallback] gemini-3.8-flash-tts failed (${err.message}); using local SpeechSynthesizer.`);
-    voiceSource = 'System.Speech';
-    voiceMono = fallbackWindowsSpeechMono(opts.text);
+  let wavBuf;
+  let voiceSource = 'existing';
+  let voiceDurStr = '0.00';
+  if (opts.envOnly) {
+    if (!fs.existsSync(opts.out)) throw new Error(`Missing WAV for --env-only: ${opts.out}`);
+    wavBuf = fs.readFileSync(opts.out);
+  } else {
+    voiceSource = 'gemini-3.8-flash-tts';
+    let voiceMono;
+    try {
+      voiceMono = await fetchGeminiTtsMono(opts.text, opts.voice);
+    } catch (err) {
+      console.warn(`[TTS Fallback] gemini-3.8-flash-tts failed (${err.message}); using local SpeechSynthesizer.`);
+      voiceSource = 'System.Speech';
+      voiceMono = fallbackWindowsSpeechMono(opts.text);
+    }
+    voiceMono = normalizePeak(voiceMono, 0.82);
+    voiceDurStr = (voiceMono.length / SR).toFixed(2);
+    wavBuf = mixSciFiBootSoundtrack(voiceMono);
+    fs.mkdirSync(path.dirname(opts.out), { recursive: true });
+    fs.writeFileSync(opts.out, wavBuf);
   }
-  voiceMono = normalizePeak(voiceMono, 0.82);
-  const wavBuf = mixSciFiBootSoundtrack(voiceMono);
-  fs.mkdirSync(path.dirname(opts.out), { recursive: true });
-  fs.writeFileSync(opts.out, wavBuf);
+
+  const envBuckets = computeWavEnvelope60fps(wavBuf);
+  fs.mkdirSync(path.dirname(opts.envOut), { recursive: true });
+  fs.writeFileSync(opts.envOut, JSON.stringify({ fps: 60, buckets: envBuckets }), 'utf8');
+
   const durSec = ((wavBuf.length - 44) / (SR * 4)).toFixed(2);
-  console.log(`BOOT_AUDIO_OK source=${voiceSource} voiceDur=${(voiceMono.length / SR).toFixed(2)}s totalDur=${durSec}s bytes=${wavBuf.length} out=${opts.out}`);
+  console.log(`BOOT_AUDIO_OK source=${voiceSource} voiceDur=${voiceDurStr}s totalDur=${durSec}s bytes=${wavBuf.length} envBuckets=${envBuckets.length} out=${opts.out} envOut=${opts.envOut}`);
 }
 
 main().catch((err) => {

@@ -401,12 +401,44 @@
       margin-top: 12px; padding: 6px 16px; border-radius: 999px;
       background: var(--panel-2); border: 1px solid var(--border); color: #f8fafc; font-size: 13px;
     }
+
+    /* Tactical Holographic Boot HUD Overlay (PC Web & Galaxy S25+) */
+    .boot-overlay {
+      position: fixed; inset: 0; z-index: 9999;
+      background: radial-gradient(circle at 50% 35%, rgba(12, 24, 52, 0.96), rgba(4, 8, 18, 0.99));
+      opacity: 1; transition: opacity 0.42s ease;
+      touch-action: manipulation; user-select: none;
+    }
+    .boot-overlay.hidden { display: none !important; }
+    .boot-overlay.fading { opacity: 0; pointer-events: none; }
+    #jarvisBootCanvas { width: 100%; height: 100%; display: block; }
+    .boot-skip-btn {
+      position: fixed;
+      top: max(14px, env(safe-area-inset-top));
+      right: 14px;
+      z-index: 10000;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.8px;
+      color: #bae6fd;
+      background: rgba(11, 19, 36, 0.85);
+      border: 1px solid rgba(56, 189, 248, 0.48);
+      backdrop-filter: blur(8px);
+      cursor: pointer;
+    }
   </style>
 </head>
 <body>
+<div id="jarvisBootOverlay" class="boot-overlay hidden">
+  <canvas id="jarvisBootCanvas"></canvas>
+  <button id="jarvisBootSkipBtn" class="boot-skip-btn">SKIP ✕</button>
+</div>
 <div class="app">
   <header>
-    <div class="brand">
+    <div class="brand" id="brandBootTrigger" title="자비스 택티컬 부팅 시퀀스 실행" style="cursor:pointer;">
       <span class="dot"></span>
       <span>JarvisHub</span>
     </div>
@@ -503,7 +535,7 @@
           <select id="meetingMicSelect" style="background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 8px; font-size:12px; max-width:190px;" title="녹음에 사용할 내 마이크">
             <option value="">🎤 기본 마이크 (자동)</option>
           </select>
-          <input id="meetingTitleInput" placeholder="회의 제목 (예: 주간 줌미팅)" style="flex:1; min-width:130px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:13px; outline:none;" />
+          <input id="meetingTitleInput" placeholder="회의 제목 (예: 쿠팡 줌미팅)" style="flex:1; min-width:130px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:13px; outline:none;" />
           <button class="btn-ok" id="meetingRecActionBtn">🔴 녹음 시작</button>
           <button type="button" id="meetingSelfTestBtn" title="회의 시작 전 5초간 PC/버즈 소리 + 내 마이크 실제 녹음 테스트" style="font-size:12px;">🔊 5초 점검</button>
         </div>
@@ -548,7 +580,7 @@
           <div id="callChecklistBox" class="checklist-box hidden">
             <div class="checklist-title">✅ 내 할 일에 등록할 항목만 체크하세요</div>
             <div style="display:flex; gap:6px; margin-bottom:8px;">
-              <input id="callSiteTagInput" placeholder="현장/프로젝트 태그 (예: A프로젝트) — 비우면 AI 태그 유지" style="flex:1; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
+              <input id="callSiteTagInput" placeholder="현장/프로젝트 태그 (예: 쿠팡 송파) — 비우면 AI 태그 유지" style="flex:1; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
             </div>
             <div id="callChecklistItems"></div>
             <button class="btn-ok" id="saveSelectedTodosBtn" style="margin-top:8px; width:100%;">📌 선택한 항목 할 일에 등록</button>
@@ -680,7 +712,7 @@ function renderMarkdown(md) {
     return `\n@@WINPATH_${idx}@@\n`;
   });
 
-  // 2. Now safely split glued numbered items outside paths (e.g. "SET2. 프로젝트", never "\2. " or "2026. 12. 1. ")
+  // 2. Now safely split glued numbered items outside paths (e.g. "SET2. 쿠팡", never "\2. " or "2026. 12. 1. ")
   text = text.replace(/([^\n\r\d.\s\\])(\d+\.\s+(?=[가-힣A-Za-z\[(]))/g, '$1\n\n$2');
 
   const lines = text.split(/\r?\n/);
@@ -3641,9 +3673,20 @@ function renderPulseData(p) {
     if (viewCache.pulse) renderPulseData(viewCache.pulse);
   });
   strip.querySelector('#pulseBootSeqBtn').addEventListener('click', async () => {
+    const isPhoneOrCompact = Boolean(window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp()) || window.innerWidth < 820;
+    if (isPhoneOrCompact && typeof playJarvisBootHud === 'function') {
+      playJarvisBootHud({ manual: true });
+      return;
+    }
     const r = await fetch('/api/boot-sequence/trigger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const d = await r.json();
-    showToast(d.ok ? '🚀 PC 화면에 자비스 부팅 시퀀스를 실행했습니다!' : ('⚠️ 실행 실패: ' + (d.error || '')));
+    if (d.ok) {
+      showToast('🚀 PC 화면에 자비스 부팅 시퀀스를 실행했습니다!');
+    } else if (typeof playJarvisBootHud === 'function') {
+      playJarvisBootHud({ manual: true });
+    } else {
+      showToast('⚠️ 실행 실패: ' + (d.error || ''));
+    }
   });
   strip.querySelector('#pulseTestBriefBtn').addEventListener('click', async () => {
     showToast('🔔 JarvisHub 자체 알림 발송 중...');
@@ -4148,6 +4191,566 @@ if (initTab === 'call_review') {
       window.AndroidBridge.uploadLatestCall();
     }
   }, 600);
+}
+
+// ===== Responsive 60fps Stark Tactical Holographic Boot HUD (Mobile & Web) =====
+let __bootHudState = { raf: 0, audio: null, envBuckets: null, cachedStatus: null, active: false };
+
+function drawHudChamferRect(ctx, x, y, w, h, cut) {
+  const c = Math.min(cut, w * 0.35, h * 0.35);
+  ctx.beginPath();
+  ctx.moveTo(x + c, y);
+  ctx.lineTo(x + w - c, y);
+  ctx.lineTo(x + w, y + c);
+  ctx.lineTo(x + w, y + h - c);
+  ctx.lineTo(x + w - c, y + h);
+  ctx.lineTo(x + c, y + h);
+  ctx.lineTo(x, y + h - c);
+  ctx.lineTo(x, y + c);
+  ctx.closePath();
+}
+
+function drawHudGyroHexCore(ctx, cx, cy, R, t, alpha, envLevel) {
+  const appear = Math.min(1, t / 0.55);
+  const ease = 1 - Math.pow(1 - appear, 3);
+  const r = R * (0.72 + 0.28 * ease);
+  const a = alpha * ease;
+  const T_LOCK = 2.20;
+
+  ctx.save();
+  // Lock shockwave pulse
+  if (t >= T_LOCK && t <= T_LOCK + 0.55) {
+    const wp = (t - T_LOCK) / 0.55;
+    const we = 1 - Math.pow(1 - wp, 3);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * (0.95 + 0.45 * we), 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(251,191,36,${(a * 0.78 * (1 - wp)).toFixed(3)})`;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+  }
+
+  // Outer 360 azimuth compass ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 1.04, 0, Math.PI * 2);
+  ctx.strokeStyle = `rgba(56,189,248,${(a * 0.38).toFixed(3)})`;
+  ctx.lineWidth = Math.max(0.8, r * 0.008);
+  ctx.stroke();
+
+  const rotComp = t * 10 * Math.PI / 180;
+  for (let i = 0; i < 72; i++) {
+    const ang = rotComp + (i * Math.PI * 2) / 72;
+    const ri = (i % 6 === 0) ? r * 0.92 : r * 0.96;
+    const ro = r * 1.02;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(ang) * ri, cy + Math.sin(ang) * ri);
+    ctx.lineTo(cx + Math.cos(ang) * ro, cy + Math.sin(ang) * ro);
+    ctx.strokeStyle = `rgba(165,243,252,${(a * (i % 6 === 0 ? 0.62 : 0.35)).toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.8, r * 0.008);
+    ctx.stroke();
+  }
+
+  // 4 Stark Gold Mechanical Caliper Clamps
+  const snapP = t < T_LOCK ? 0 : (1 - Math.pow(1 - Math.min(1, (t - T_LOCK) / 0.25), 3));
+  const clampR = r * (1.22 - 0.16 * snapP);
+  ctx.strokeStyle = `rgba(251,191,36,${(a * (snapP > 0.5 ? 0.92 : 0.55)).toFixed(3)})`;
+  ctx.lineWidth = Math.max(2, r * 0.024);
+  for (const deg of [45, 135, 225, 315]) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, clampR, (deg - 11) * Math.PI / 180, (deg + 11) * Math.PI / 180);
+    ctx.stroke();
+  }
+
+  // Dual Tilted 3D Gyroscope Ellipses + Orbiting Nodes
+  const gyros = [
+    { rx: r * 0.88, ry: r * 0.35, tilt: (32 + Math.sin(t * 0.6) * 4) * Math.PI / 180, orb: t * 1.85, col: '129,140,248', node: '#a5f3fc' },
+    { rx: r * 0.88, ry: r * 0.35, tilt: (-32 + Math.cos(t * 0.6) * 4) * Math.PI / 180, orb: -t * 1.55 + 1.8, col: '56,189,248', node: '#fbbf24' },
+  ];
+  for (const g of gyros) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(g.tilt);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, g.rx, g.ry, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(${g.col},${(a * 0.72).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.1, r * 0.014);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(Math.cos(g.orb) * g.rx, Math.sin(g.orb) * g.ry, Math.max(2.2, r * 0.028), 0, Math.PI * 2);
+    ctx.fillStyle = g.node;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Double Counter-Rotating Hexagons
+  const hexSpecs = [
+    { rad: r * 0.58, rot: t * 24 * Math.PI / 180, col: '56,189,248', w: Math.max(1.2, r * 0.014) },
+    { rad: r * 0.44, rot: (-t * 36 + 30) * Math.PI / 180, col: '129,140,248', w: Math.max(1, r * 0.011) },
+  ];
+  for (const hs of hexSpecs) {
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const ang = hs.rot + (i * Math.PI) / 3;
+      const px = cx + Math.cos(ang) * hs.rad;
+      const py = cy + Math.sin(ang) * hs.rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = `rgba(${hs.col},${(a * 0.76).toFixed(3)})`;
+    ctx.lineWidth = hs.w;
+    ctx.stroke();
+  }
+
+  // 36-Bar Radial Voice-Synced Equalizer
+  const barIn = r * 0.24;
+  const vBoost = envLevel * (0.20 + 0.06 * Math.sin(t * 18));
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 36; i++) {
+    const rad = (i * 10 - t * 20) * Math.PI / 180;
+    const wave = 0.04 + 0.03 * Math.sin(t * 7.5 + i * 0.75);
+    const lenNorm = wave + vBoost * (0.65 + 0.35 * Math.abs(Math.sin(i * 1.3 + t * 14)));
+    const barOut = barIn + r * Math.min(0.26, lenNorm);
+    const goldTip = envLevel > 0.22 && (i % 4 === 0);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(rad) * barIn, cy + Math.sin(rad) * barIn);
+    ctx.lineTo(cx + Math.cos(rad) * barOut, cy + Math.sin(rad) * barOut);
+    ctx.strokeStyle = goldTip ? `rgba(251,191,36,${(a * 0.92).toFixed(3)})` : `rgba(165,243,252,${(a * 0.78).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.3, r * 0.015);
+    ctx.stroke();
+  }
+
+  // Pulsing Plasma Core Orb
+  const corePulse = 0.85 + 0.15 * Math.sin(t * 4.5) + envLevel * 0.22;
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 0.28 * corePulse);
+  grad.addColorStop(0, `rgba(255,255,255,${a.toFixed(3)})`);
+  grad.addColorStop(0.35, `rgba(56,189,248,${(a * 0.85).toFixed(3)})`);
+  grad.addColorStop(0.7, `rgba(129,140,248,${(a * 0.32).toFixed(3)})`);
+  grad.addColorStop(1, 'rgba(56,189,248,0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.28 * corePulse, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.085, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(255,255,255,${(a * 0.95).toFixed(3)})`;
+  ctx.fill();
+  ctx.restore();
+}
+
+async function playJarvisBootHud({ manual = false } = {}) {
+  const overlay = document.getElementById('jarvisBootOverlay');
+  const canvas = document.getElementById('jarvisBootCanvas');
+  const skipBtn = document.getElementById('jarvisBootSkipBtn');
+  if (!overlay || !canvas) return;
+
+  if (__bootHudState.raf) cancelAnimationFrame(__bootHudState.raf);
+  if (__bootHudState.audio) { try { __bootHudState.audio.pause(); } catch {} }
+
+  overlay.classList.remove('hidden', 'fading');
+  __bootHudState.active = true;
+
+  let st = __bootHudState.cachedStatus || {
+    ownerTitle: '보스',
+    subtitle: '나만의 AI 비서',
+    whisper: 'READY',
+    hermes: 'ONLINE',
+    claudeLabel: 'ACTIVE',
+    nas: 'CONNECTED',
+    memUsedGb: 32.0,
+    memTotalGb: 64.0,
+    diskFreeGb: 117,
+    pendingCalls: 0,
+    activeTodos: 0,
+    todayEvents: 0,
+  };
+
+  fetch('/api/boot-status').then(r => r.json()).then(d => {
+    if (d && d.ok) { st = d; __bootHudState.cachedStatus = d; }
+  }).catch(() => {});
+
+  if (!__bootHudState.envBuckets) {
+    fetch('/jarvis_boot_env.json').then(r => r.json()).then(d => {
+      if (d && Array.isArray(d.buckets)) __bootHudState.envBuckets = d.buckets;
+    }).catch(() => {});
+  }
+
+  try {
+    const audio = new Audio('/jarvis_boot_mix.wav');
+    audio.volume = 0.92;
+    __bootHudState.audio = audio;
+    audio.play().catch(() => {});
+  } catch {}
+
+  const T_DURATION = 7.85;
+  const T_FADE = 7.35;
+  const T_LOCK = 2.20;
+  const startMs = performance.now();
+  let closing = false;
+
+  const dismiss = () => {
+    if (closing) return;
+    closing = true;
+    __bootHudState.active = false;
+    if (__bootHudState.raf) cancelAnimationFrame(__bootHudState.raf);
+    if (__bootHudState.audio) { try { __bootHudState.audio.pause(); } catch {} }
+    overlay.classList.add('fading');
+    setTimeout(() => {
+      overlay.classList.add('hidden');
+      overlay.classList.remove('fading');
+    }, 420);
+  };
+
+  skipBtn.onclick = (e) => { e.stopPropagation(); dismiss(); };
+  overlay.onclick = () => {
+    if ((performance.now() - startMs) / 1000 > 1.0) dismiss();
+  };
+
+  const koDays = ['일', '월', '화', '수', '목', '금', '토'];
+  const render = () => {
+    if (closing) return;
+    const t = (performance.now() - startMs) / 1000;
+    if (t >= T_DURATION) { dismiss(); return; }
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const alpha = (t >= T_FADE) ? Math.max(0, 1 - (t - T_FADE) / (T_DURATION - T_FADE)) : Math.min(1, t / 0.35);
+    const isCompact = w < 860;
+    const envArr = __bootHudState.envBuckets;
+    let envLevel = 0;
+    if (envArr && envArr.length) {
+      const idx = Math.floor(t * 60);
+      if (idx >= 0 && idx < envArr.length) envLevel = envArr[idx] / 100;
+    }
+
+    // Subtle coordinate grid
+    ctx.strokeStyle = `rgba(56,189,248,${(alpha * 0.06).toFixed(3)})`;
+    ctx.lineWidth = 1;
+    const step = isCompact ? 48 : 64;
+    for (let gx = step; gx < w; gx += step) {
+      ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
+    }
+    for (let gy = step; gy < h; gy += step) {
+      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+    }
+
+    // Initial laser scan sweep (0.0s .. 1.15s)
+    if (t <= 1.15) {
+      const sp = t / 1.15;
+      const se = sp < 0.5 ? 4 * sp * sp * sp : 1 - Math.pow(-2 * sp + 2, 3) / 2;
+      const sy = h * se;
+      const sa = alpha * Math.sin(Math.PI * sp);
+      const lg = ctx.createLinearGradient(0, Math.max(0, sy - 64), 0, sy);
+      lg.addColorStop(0, 'rgba(56,189,248,0)');
+      lg.addColorStop(1, `rgba(56,189,248,${(sa * 0.25).toFixed(3)})`);
+      ctx.fillStyle = lg;
+      ctx.fillRect(0, Math.max(0, sy - 64), w, 64);
+      ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(w, sy);
+      ctx.strokeStyle = `rgba(165,243,252,${(sa * 0.88).toFixed(3)})`;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+
+    // Visor Corner Brackets
+    const m = isCompact ? 14 : 30;
+    const arm = isCompact ? 22 : 36;
+    ctx.strokeStyle = `rgba(56,189,248,${(alpha * 0.72).toFixed(3)})`;
+    ctx.lineWidth = 1.5;
+    const corners = [
+      [[m, m + arm], [m, m + 6], [m + 6, m], [m + arm, m]],
+      [[w - m - arm, m], [w - m - 6, m], [w - m, m + 6], [w - m, m + arm]],
+      [[m, h - m - arm], [m, h - m - 6], [m + 6, h - m], [m + arm, h - m]],
+      [[w - m - arm, h - m], [w - m - 6, h - m], [w - m, h - m - 6], [w - m, h - m - arm]],
+    ];
+    for (const pts of corners) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+      ctx.stroke();
+    }
+
+    // Live Millisecond Chrono string
+    const now = new Date();
+    const pad2 = n => String(n).padStart(2, '0');
+    const ms2 = String(Math.floor(now.getMilliseconds() / 10)).padStart(2, '0');
+    const chronoMain = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+    const dateLine = `${now.getFullYear()}.${pad2(now.getMonth() + 1)}.${pad2(now.getDate())} (${koDays[now.getDay()]})`;
+
+    const mods = [
+      { code: 'M-01', name: 'GEMINI LIVE · VOICE', badge: 'ONLINE', ratio: 1, col: '#38bdf8' },
+      { code: 'M-02', name: 'HERMES AI CORE', badge: st.hermes || 'ONLINE', ratio: 1, col: '#818cf8' },
+      { code: 'M-03', name: 'CLAUDE PEER MESH', badge: st.claudeLabel || 'ACTIVE', ratio: 0.94, col: '#a5f3fc' },
+      { code: 'M-04', name: 'NETWORK DRIVE VAULT', badge: st.nas || 'CONNECTED', ratio: st.nas === 'CONNECTED' ? 1 : 0.45, col: st.nas === 'CONNECTED' ? '#34d399' : '#fbbf24' },
+      { code: 'M-05', name: 'HOST RAM · DISK', badge: `${st.memUsedGb}/${st.memTotalGb}G`, ratio: st.memTotalGb ? Math.min(1, st.memUsedGb / st.memTotalGb) : 0.5, col: '#fbbf24' },
+    ];
+
+    if (isCompact) {
+      // Top telemetry bar below skip button
+      ctx.font = '600 10.5px Consolas, monospace';
+      ctx.fillStyle = `rgba(56,189,248,${(alpha * 0.9).toFixed(3)})`;
+      ctx.fillText('J.A.R.V.I.S. // MOBILE LINK', m + 8, 56);
+      ctx.fillStyle = `rgba(251,191,36,${(alpha * 0.95).toFixed(3)})`;
+      const cText = `${chronoMain}.${ms2}  ${dateLine}`;
+      ctx.fillText(cText, w - m - 8 - ctx.measureText(cText).width, 56);
+
+      const coreR = Math.max(70, Math.min(w * 0.23, h * 0.135));
+      const coreCx = w * 0.5;
+      const coreCy = Math.max(66 + coreR + 18, h * 0.275);
+      drawHudGyroHexCore(ctx, coreCx, coreCy, coreR, t, alpha, envLevel);
+
+      // Center Diamond + Branding + Greeting
+      const cmdY = coreCy + coreR + 18;
+      ctx.strokeStyle = `rgba(251,191,36,${(alpha * 0.78).toFixed(3)})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(coreCx - 110, cmdY); ctx.lineTo(coreCx - 14, cmdY); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(coreCx + 14, cmdY); ctx.lineTo(coreCx + 110, cmdY); ctx.stroke();
+      ctx.fillStyle = `rgba(251,191,36,${(alpha * 0.95).toFixed(3)})`;
+      ctx.beginPath(); ctx.moveTo(coreCx, cmdY - 5); ctx.lineTo(coreCx + 5, cmdY); ctx.lineTo(coreCx, cmdY + 5); ctx.lineTo(coreCx - 5, cmdY); ctx.closePath(); ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.font = '700 24px "Malgun Gothic", sans-serif';
+      ctx.fillStyle = `rgba(240,249,255,${alpha.toFixed(3)})`;
+      ctx.fillText('J . A . R . V . I . S .', coreCx, cmdY + 32);
+
+      ctx.font = '500 11px "Malgun Gothic", sans-serif';
+      ctx.fillStyle = `rgba(165,243,252,${(alpha * 0.85).toFixed(3)})`;
+      ctx.fillText(st.subtitle || '나만의 AI 비서', coreCx, cmdY + 50);
+
+      if (t >= 2.25) {
+        const gp = Math.min(1, (t - 2.25) / 0.45);
+        const ge = 1 - Math.pow(1 - gp, 3);
+        const ga = alpha * ge;
+        const pw = Math.min(w - 40, 310);
+        const py = cmdY + 62 + (1 - ge) * 8;
+        drawHudChamferRect(ctx, coreCx - pw * 0.5, py, pw, 40, 9);
+        ctx.fillStyle = `rgba(10,20,40,${(ga * 0.82).toFixed(3)})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(251,191,36,${(ga * 0.82).toFixed(3)})`;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.font = '700 17px "Malgun Gothic", sans-serif';
+        ctx.fillStyle = `rgba(248,250,252,${ga.toFixed(3)})`;
+        ctx.fillText(`어서 오십시오, ${st.ownerTitle || '보스'}`, coreCx, py + 26);
+      }
+      ctx.textAlign = 'left';
+
+      // Lower Bento Deck: 3 Mission Stat Tiles + 5 Compact Module Bars
+      const deckW = Math.min(w - 32, 410);
+      const deckX = (w - deckW) * 0.5;
+      const deckTop = Math.min(h - 242, cmdY + 116);
+      const tileGap = 7;
+      const tileW = (deckW - tileGap * 2) / 3;
+      const tiles = [
+        { label: '오늘 일정', val: st.todayEvents || 0, col: '#38bdf8' },
+        { label: '진행 할 일', val: st.activeTodos || 0, col: '#818cf8' },
+        { label: '통화결산', val: st.pendingCalls || 0, col: (st.pendingCalls || 0) > 0 ? '#fbbf24' : '#34d399' },
+      ];
+      for (let i = 0; i < 3; i++) {
+        const tp = Math.max(0, Math.min(1, (t - (0.55 + i * 0.18)) / 0.3));
+        if (tp <= 0) continue;
+        const ta = alpha * (1 - Math.pow(1 - tp, 3));
+        const tx = deckX + i * (tileW + tileGap);
+        drawHudChamferRect(ctx, tx, deckTop, tileW, 50, 7);
+        ctx.fillStyle = `rgba(11,19,36,${(ta * 0.78).toFixed(3)})`;
+        ctx.fill();
+        ctx.strokeStyle = tiles[i].col;
+        ctx.globalAlpha = ta * 0.55;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.font = '600 10.5px "Malgun Gothic", sans-serif';
+        ctx.fillStyle = `rgba(148,163,184,${ta.toFixed(3)})`;
+        ctx.fillText(tiles[i].label, tx + 9, deckTop + 17);
+        ctx.font = '700 16px Consolas, "Malgun Gothic", sans-serif';
+        ctx.fillStyle = tiles[i].col;
+        ctx.globalAlpha = ta;
+        ctx.fillText(`${tiles[i].val}건`, tx + 9, deckTop + 39);
+        ctx.globalAlpha = 1;
+      }
+
+      const rowStart = deckTop + 58;
+      const rowH = 29;
+      const rowGap = 5;
+      for (let i = 0; i < mods.length; i++) {
+        const ms = 0.25 + i * 0.22;
+        if (t < ms) continue;
+        const mp = Math.min(1, (t - ms) / 0.30);
+        const me = 1 - Math.pow(1 - mp, 3);
+        const ma = alpha * me;
+        const barRatio = mods[i].ratio * Math.min(1, (t - ms) / 0.42);
+        const ry = rowStart + i * (rowH + rowGap);
+        if (ry + rowH > h - 18) break;
+
+        drawHudChamferRect(ctx, deckX, ry, deckW, rowH, 6);
+        ctx.fillStyle = `rgba(11,19,36,${(ma * 0.72).toFixed(3)})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(56,189,248,${(ma * 0.35).toFixed(3)})`;
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+
+        ctx.font = '600 10.5px Consolas, "Malgun Gothic", sans-serif';
+        ctx.fillStyle = `rgba(226,232,240,${ma.toFixed(3)})`;
+        ctx.fillText(`${mods[i].code}  ${mods[i].name}`, deckX + 10, ry + 13);
+
+        ctx.fillStyle = mods[i].col;
+        ctx.globalAlpha = ma;
+        const bw = ctx.measureText(mods[i].badge).width;
+        ctx.fillText(mods[i].badge, deckX + deckW - 10 - bw, ry + 13);
+        ctx.globalAlpha = 1;
+
+        ctx.fillStyle = `rgba(30,41,59,${(ma * 0.85).toFixed(3)})`;
+        ctx.fillRect(deckX + 10, ry + 20, deckW - 20, 3.5);
+        ctx.fillStyle = mods[i].col;
+        ctx.globalAlpha = ma;
+        ctx.fillRect(deckX + 10, ry + 20, Math.max(4, (deckW - 20) * barRatio), 3.5);
+        ctx.globalAlpha = 1;
+      }
+    } else {
+      // Wide Desktop / Tablet Landscape Tactical Layout
+      const coreR = Math.max(110, Math.min(175, Math.min(w, h) * 0.165));
+      const coreCx = w * 0.5;
+      const coreCy = h * 0.41;
+      drawHudGyroHexCore(ctx, coreCx, coreCy, coreR, t, alpha, envLevel);
+
+      // Left Wing Telemetry Cards
+      const wingW = Math.min(310, w * 0.25);
+      const lx = 50;
+      const lStart = Math.max(84, h * 0.5 - 165);
+      ctx.font = '600 11.5px Consolas, monospace';
+      ctx.fillStyle = `rgba(251,191,36,${(alpha * 0.95).toFixed(3)})`;
+      ctx.fillText('SUBSYSTEM DIAGNOSTICS // LIVE', lx, lStart - 12);
+      for (let i = 0; i < mods.length; i++) {
+        const ms = 0.25 + i * 0.22;
+        if (t < ms) continue;
+        const mp = Math.min(1, (t - ms) / 0.30);
+        const ma = alpha * (1 - Math.pow(1 - mp, 3));
+        const ry = lStart + i * 56;
+        drawHudChamferRect(ctx, lx, ry, wingW, 48, 8);
+        ctx.fillStyle = `rgba(11,19,36,${(ma * 0.75).toFixed(3)})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(56,189,248,${(ma * 0.45).toFixed(3)})`;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.font = '600 11.5px Consolas, "Malgun Gothic", sans-serif';
+        ctx.fillStyle = `rgba(226,232,240,${ma.toFixed(3)})`;
+        ctx.fillText(`${mods[i].code} ${mods[i].name}`, lx + 12, ry + 19);
+        ctx.fillStyle = mods[i].col;
+        ctx.globalAlpha = ma;
+        ctx.fillText(mods[i].badge, lx + wingW - 12 - ctx.measureText(mods[i].badge).width, ry + 19);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = `rgba(30,41,59,${(ma * 0.8).toFixed(3)})`;
+        ctx.fillRect(lx + 12, ry + 31, wingW - 24, 4.5);
+        ctx.fillStyle = mods[i].col;
+        ctx.globalAlpha = ma;
+        ctx.fillRect(lx + 12, ry + 31, Math.max(4, (wingW - 24) * mods[i].ratio * Math.min(1, (t - ms) / 0.42)), 4.5);
+        ctx.globalAlpha = 1;
+      }
+
+      // Right Wing Chrono + Mission Cards
+      const rx = w - 50 - wingW;
+      const rStart = Math.max(84, h * 0.5 - 165);
+      drawHudChamferRect(ctx, rx, rStart, wingW, 106, 10);
+      ctx.fillStyle = `rgba(11,19,36,${(alpha * 0.78).toFixed(3)})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(56,189,248,${(alpha * 0.55).toFixed(3)})`;
+      ctx.stroke();
+      ctx.font = '600 32px Consolas, monospace';
+      ctx.fillStyle = `rgba(248,250,252,${alpha.toFixed(3)})`;
+      ctx.fillText(chronoMain, rx + 16, rStart + 44);
+      const mainW = ctx.measureText(chronoMain).width;
+      ctx.font = '600 15px Consolas, monospace';
+      ctx.fillStyle = `rgba(251,191,36,${alpha.toFixed(3)})`;
+      ctx.fillText(`.${ms2}`, rx + 18 + mainW, rStart + 44);
+      ctx.font = '500 11.5px Consolas, "Malgun Gothic", sans-serif';
+      ctx.fillStyle = `rgba(165,243,252,${(alpha * 0.88).toFixed(3)})`;
+      ctx.fillText(`${dateLine} // KST`, rx + 16, rStart + 68);
+      ctx.fillStyle = t >= T_LOCK ? `rgba(52,211,153,${alpha.toFixed(3)})` : `rgba(251,191,36,${alpha.toFixed(3)})`;
+      ctx.fillText(t >= T_LOCK ? '◆ ALL SUBSYSTEMS NOMINAL' : '◇ CALIBRATING TELEMETRY...', rx + 16, rStart + 90);
+
+      const mTiles = [
+        { tag: 'TODAY SCHEDULE', label: '오늘 구글 일정', val: `${st.todayEvents || 0}건`, col: '#38bdf8' },
+        { tag: 'ACTIVE MISSIONS', label: '진행 중인 할 일', val: `${st.activeTodos || 0}건`, col: '#818cf8' },
+        { tag: 'CALL REVIEW QUEUE', label: '미확인 통화 결산', val: `${st.pendingCalls || 0}건`, col: (st.pendingCalls || 0) > 0 ? '#fbbf24' : '#34d399' },
+      ];
+      for (let i = 0; i < 3; i++) {
+        const ty = rStart + 118 + i * 64;
+        drawHudChamferRect(ctx, rx, ty, wingW, 56, 8);
+        ctx.fillStyle = `rgba(13,22,42,${(alpha * 0.75).toFixed(3)})`;
+        ctx.fill();
+        ctx.strokeStyle = mTiles[i].col;
+        ctx.globalAlpha = alpha * 0.55;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.font = '500 9.5px Consolas, monospace';
+        ctx.fillStyle = `rgba(148,163,184,${alpha.toFixed(3)})`;
+        ctx.fillText(mTiles[i].tag, rx + 14, ty + 17);
+        ctx.font = '700 13px "Malgun Gothic", sans-serif';
+        ctx.fillStyle = `rgba(226,232,240,${alpha.toFixed(3)})`;
+        ctx.fillText(mTiles[i].label, rx + 14, ty + 39);
+        ctx.font = '700 18px "Malgun Gothic", sans-serif';
+        ctx.fillStyle = mTiles[i].col;
+        ctx.globalAlpha = alpha;
+        ctx.fillText(mTiles[i].val, rx + wingW - 14 - ctx.measureText(mTiles[i].val).width, ty + 37);
+        ctx.globalAlpha = 1;
+      }
+
+      // Center Commandplate
+      const cmdY = coreCy + coreR + 26;
+      ctx.strokeStyle = `rgba(251,191,36,${(alpha * 0.78).toFixed(3)})`;
+      ctx.beginPath(); ctx.moveTo(coreCx - 160, cmdY); ctx.lineTo(coreCx - 20, cmdY); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(coreCx + 20, cmdY); ctx.lineTo(coreCx + 160, cmdY); ctx.stroke();
+      ctx.fillStyle = `rgba(251,191,36,${alpha.toFixed(3)})`;
+      ctx.beginPath(); ctx.moveTo(coreCx, cmdY - 6); ctx.lineTo(coreCx + 6, cmdY); ctx.lineTo(coreCx, cmdY + 6); ctx.lineTo(coreCx - 6, cmdY); ctx.closePath(); ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.font = '700 32px "Malgun Gothic", sans-serif';
+      ctx.fillStyle = `rgba(240,249,255,${alpha.toFixed(3)})`;
+      ctx.fillText('J . A . R . V . I . S .', coreCx, cmdY + 42);
+      ctx.font = '500 12.5px "Malgun Gothic", sans-serif';
+      ctx.fillStyle = `rgba(165,243,252,${(alpha * 0.85).toFixed(3)})`;
+      ctx.fillText(st.subtitle || '나만의 AI 비서', coreCx, cmdY + 62);
+      if (t >= 2.25) {
+        const gp = Math.min(1, (t - 2.25) / 0.45);
+        const ge = 1 - Math.pow(1 - gp, 3);
+        const ga = alpha * ge;
+        const gy = cmdY + 78 + (1 - ge) * 10;
+        drawHudChamferRect(ctx, coreCx - 165, gy, 330, 48, 10);
+        ctx.fillStyle = `rgba(10,20,40,${(ga * 0.82).toFixed(3)})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(251,191,36,${(ga * 0.85).toFixed(3)})`;
+        ctx.stroke();
+        ctx.font = '700 22px "Malgun Gothic", sans-serif';
+        ctx.fillStyle = `rgba(248,250,252,${ga.toFixed(3)})`;
+        ctx.fillText(`어서 오십시오, ${st.ownerTitle || '보스'}`, coreCx, gy + 32);
+      }
+      ctx.textAlign = 'left';
+    }
+
+    __bootHudState.raf = requestAnimationFrame(render);
+  };
+  __bootHudState.raf = requestAnimationFrame(render);
+}
+
+const brandTriggerEl = document.getElementById('brandBootTrigger');
+if (brandTriggerEl) {
+  brandTriggerEl.addEventListener('click', () => playJarvisBootHud({ manual: true }));
+}
+
+const isPhoneBootTarget = Boolean(window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp()) || window.innerWidth < 820;
+if (isPhoneBootTarget && !initTab && !urlParams.get('action') && !sessionStorage.getItem('jarvis_boot_played')) {
+  sessionStorage.setItem('jarvis_boot_played', '1');
+  setTimeout(() => playJarvisBootHud({ manual: false }), 120);
 }
 </script>
 </body>
