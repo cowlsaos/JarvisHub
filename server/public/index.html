@@ -683,7 +683,7 @@
           <select id="meetingMicSelect" style="background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 8px; font-size:12px; max-width:190px;" title="녹음에 사용할 내 마이크">
             <option value="">🎤 기본 마이크 (자동)</option>
           </select>
-          <input id="meetingTitleInput" placeholder="회의 제목 (예: 쿠팡 줌미팅)" style="flex:1; min-width:130px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:13px; outline:none;" />
+          <input id="meetingTitleInput" placeholder="회의 제목 (예: 고객사A 줌미팅)" style="flex:1; min-width:130px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:13px; outline:none;" />
           <button class="btn-ok" id="meetingRecActionBtn">🔴 녹음 시작</button>
           <button type="button" id="meetingSelfTestBtn" title="회의 시작 전 5초간 PC/버즈 소리 + 내 마이크 실제 녹음 테스트" style="font-size:12px;">🔊 5초 점검</button>
         </div>
@@ -728,7 +728,7 @@
           <div id="callChecklistBox" class="checklist-box hidden">
             <div class="checklist-title">✅ 내 할 일에 등록할 항목만 체크하세요</div>
             <div style="display:flex; gap:6px; margin-bottom:8px;">
-              <input id="callSiteTagInput" placeholder="현장/프로젝트 태그 (예: 쿠팡 송파) — 비우면 AI 태그 유지" style="flex:1; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
+              <input id="callSiteTagInput" placeholder="현장/프로젝트 태그 (예: 고객사A 송파) — 비우면 AI 태그 유지" style="flex:1; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; outline:none;" />
             </div>
             <div id="callChecklistItems"></div>
             <button class="btn-ok" id="saveSelectedTodosBtn" style="margin-top:8px; width:100%;">📌 선택한 항목 할 일에 등록</button>
@@ -860,7 +860,7 @@ function renderMarkdown(md) {
     return `\n@@WINPATH_${idx}@@\n`;
   });
 
-  // 2. Now safely split glued numbered items outside paths (e.g. "SET2. 쿠팡", never "\2. " or "2026. 12. 1. ")
+  // 2. Now safely split glued numbered items outside paths (e.g. "SET2. 고객사A", never "\2. " or "2026. 12. 1. ")
   text = text.replace(/([^\n\r\d.\s\\])(\d+\.\s+(?=[가-힣A-Za-z\[(]))/g, '$1\n\n$2');
 
   const lines = text.split(/\r?\n/);
@@ -1356,6 +1356,58 @@ const jarvisLiveCallBtn = document.getElementById('jarvisLiveCallBtn');
   }
 })();
 
+function parseKoreanNumberToken(tok) {
+  if (!tok || !/^[일이삼사오육륙칠팔구십백천만]+$/.test(tok)) return null;
+  const digits = { 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 륙: 6, 칠: 7, 팔: 8, 구: 9 };
+  const smallUnits = { 십: 10, 백: 100, 천: 1000 };
+  const parseSub = (s) => {
+    if (!s) return 1;
+    let total = 0, cur = 0, prevUnit = 100000;
+    for (const ch of s) {
+      if (digits[ch] !== undefined) {
+        if (cur !== 0) return null;
+        cur = digits[ch];
+      } else if (smallUnits[ch] !== undefined) {
+        const u = smallUnits[ch];
+        if (u >= prevUnit) return null;
+        prevUnit = u;
+        total += (cur === 0 ? 1 : cur) * u;
+        cur = 0;
+      } else return null;
+    }
+    return total + cur;
+  };
+  const manParts = tok.split('만');
+  if (manParts.length > 2) return null;
+  if (manParts.length === 2) {
+    const hi = manParts[0] ? parseSub(manParts[0]) : 1;
+    const lo = manParts[1] ? parseSub(manParts[1]) : 0;
+    if (hi === null || lo === null || hi <= 0) return null;
+    return hi * 10000 + lo;
+  }
+  return parseSub(tok);
+}
+
+function normalizeKoreanDimensionText(text) {
+  if (!text) return '';
+  let s = String(text);
+  s = s.replace(/(?:기대한|기리안|기리한)\s*만\s*정(?:도)?/g, '길이 10000 정도');
+  s = s.replace(/(?:길이|기대|기리)\s*(?:한\s*)?만\s*정(?:도)?/g, '길이 10000 정도');
+  s = s.replace(/(길이|길이가|폭|폭이|유효폭|높이|높이가|전장|스트로크|피치|파이|B\/F|BF)\s*만(?=\s*(?:정도|짜리|쯤|미리|밀리|mm|이상|이하|되는|에서|까지|$|[,.?!]))/gi, '$1 10000');
+  s = s.replace(/(길이|길이가|폭|폭이|유효폭|높이|높이가|전장|스트로크)(만)(정도|짜리|쯤|미리|mm)/g, '$1 10000 $3');
+  if (!/(길이|폭|B\/F|BF|높이|스트로크|전장|단|열|파이|mm|미리|밀리|미터|신축|텔레스코픽|컨베이어|벨트|롤러|풀리|드럼|샤프트|프레임|도면|규격|짜리|정도)/i.test(s)) return s;
+  s = s.replace(/(길이|길이가|폭|폭이|유효폭|높이|높이가|전장|스트로크|파이|규격|약)\s+([일이삼사오육륙칠팔구십백천만]{1,10})(?=\s|$|[,.?!]|정도|짜리|쯤|미리|밀리|mm|되는)/g, (m, pfx, numTok) => {
+    const val = parseKoreanNumberToken(numTok);
+    return (val !== null && val >= 100) ? `${pfx} ${val}` : m;
+  });
+  s = s.replace(/(^|\s)([일이삼사오육륙칠팔구십백천만]{1,10})\s*(정도|짜리|쯤|미리|밀리|mm)(?=\s|$|[,.?!]|되는|이상|이하)/gi, (m, lead, numTok, sfx) => {
+    const val = parseKoreanNumberToken(numTok);
+    const minVal = /^(미리|밀리|mm)$/i.test(sfx) ? 10 : 100;
+    return (val !== null && val >= minVal) ? `${lead}${val} ${sfx}` : m;
+  });
+  return s.replace(/\s+/g, ' ').trim();
+}
+
 function isLiveVoicePlaying() {
   return liveActiveSources.length > 0 || Date.now() < liveNativeAudioEndAt;
 }
@@ -1394,7 +1446,7 @@ function liveStopAllPlayback() {
 }
 
 function liveFlushTurnToHistory() {
-  const u = liveUserText.trim();
+  const u = normalizeKoreanDimensionText(liveUserText.trim());
   const a = liveAiText.trim();
   if (u) fetch('/api/chat/history/append', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'user', text: u, via: 'voice' }) }).catch(() => {});
   if (a) fetch('/api/chat/history/append', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'ai', text: a, via: 'voice' }) }).catch(() => {});
@@ -1437,7 +1489,7 @@ function livePlayPcm24k(b64) {
   src.onended = () => { liveActiveSources = liveActiveSources.filter(x => x !== src); };
 }
 
-function downsampleTo16kBase64(float32, inRate) {
+function downsampleTo16kBase64(float32, inRate, mute = false) {
   const ratio = inRate / 16000;
   const outLen = Math.floor(float32.length / ratio);
   const pcm = new Int16Array(outLen);
@@ -1445,9 +1497,12 @@ function downsampleTo16kBase64(float32, inRate) {
   for (let i = 0; i < outLen; i++) {
     const s = Math.max(-1, Math.min(1, float32[Math.floor(i * ratio)] || 0));
     sumSq += s * s;
-    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    pcm[i] = mute ? 0 : (s < 0 ? s * 0x8000 : s * 0x7FFF);
   }
   const rms = Math.sqrt(sumSq / Math.max(1, outLen));
+  if (mute && rms < 0.085) {
+    pcm.fill(0);
+  }
   const bytes = new Uint8Array(pcm.buffer);
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -1504,8 +1559,8 @@ async function startJarvisLiveCall(useEarpiece = false) {
           realtimeInputConfig: {
             automaticActivityDetection: {
               disabled: false,
-              endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
-              silenceDurationMs: 500
+              endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
+              silenceDurationMs: 650
             }
           },
           inputAudioTranscription: {},
@@ -1529,10 +1584,17 @@ async function startJarvisLiveCall(useEarpiece = false) {
         liveProcessor = liveRecCtx.createScriptProcessor(4096, 1, 1);
         liveProcessor.onaudioprocess = (e) => {
           if (!liveActive || !liveWs || liveWs.readyState !== WebSocket.OPEN) return;
-          const { b64, rms } = downsampleTo16kBase64(e.inputBuffer.getChannelData(0), liveRecCtx.sampleRate);
-          if (rms > 0.015) liveLastVoiceAt = Date.now();
+          const rawBuf = e.inputBuffer.getChannelData(0);
+          const echoSuppressed = !liveUseEarpiece && isLiveVoicePlaying();
+          const { b64, rms } = downsampleTo16kBase64(rawBuf, liveRecCtx.sampleRate, echoSuppressed);
+          const effectiveRms = (echoSuppressed && rms < 0.085) ? 0 : rms;
+          if (effectiveRms > 0.015) liveLastVoiceAt = Date.now();
+          let outB64 = b64;
+          if (echoSuppressed && rms >= 0.085) {
+            outB64 = downsampleTo16kBase64(rawBuf, liveRecCtx.sampleRate, false).b64;
+          }
           liveWs.send(JSON.stringify({
-            realtimeInput: { mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: b64 }] }
+            realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: outB64 } }
           }));
         };
         micSrc.connect(liveProcessor);
@@ -1568,7 +1630,7 @@ async function startJarvisLiveCall(useEarpiece = false) {
           liveLastVoiceAt = Date.now();
           if (liveActive) liveCallStatus.textContent = '🔊 검색 완료 · 자비스 응답 준비 중...';
         }
-        return;
+        if (!msg.serverContent) return;
       }
 
       const sc = msg.serverContent;
@@ -1579,10 +1641,11 @@ async function startJarvisLiveCall(useEarpiece = false) {
       }
       if (sc.inputTranscription && sc.inputTranscription.text) {
         liveLastVoiceAt = Date.now();
-        liveCallStatus.textContent = '🎤 듣는 중... (말 끝나면 0.5초 뒤 바로 대답)';
+        liveCallStatus.textContent = '🎤 듣는 중... (말 끝나면 0.65초 뒤 바로 대답)';
         liveUserText += sc.inputTranscription.text;
-        if (!liveUserBubble) liveUserBubble = appendMsg(jarvisMsgs, 'user', '📞 ' + liveUserText);
-        else { liveUserBubble.textContent = '📞 ' + liveUserText; jarvisMsgs.scrollTop = jarvisMsgs.scrollHeight; }
+        const disp = normalizeKoreanDimensionText(liveUserText);
+        if (!liveUserBubble) liveUserBubble = appendMsg(jarvisMsgs, 'user', '📞 ' + disp);
+        else { liveUserBubble.textContent = '📞 ' + disp; jarvisMsgs.scrollTop = jarvisMsgs.scrollHeight; }
       }
       if (sc.outputTranscription && sc.outputTranscription.text) {
         liveLastVoiceAt = Date.now();
@@ -1600,8 +1663,10 @@ async function startJarvisLiveCall(useEarpiece = false) {
           }
         }
       }
-      if (sc.turnComplete) {
-        liveFlushTurnToHistory();
+      if (sc.generationComplete || sc.turnComplete) {
+        if (liveUserText.trim() || liveAiText.trim()) {
+          liveFlushTurnToHistory();
+        }
         if (window.__liveHangupAfterTurn) {
           window.__liveHangupAfterTurn = false;
           const waitLeft = Math.max(800, (liveNativeAudioEndAt - Date.now()) + 300);
@@ -1611,7 +1676,14 @@ async function startJarvisLiveCall(useEarpiece = false) {
     };
 
     liveWs.onerror = () => { showToast('❌ 실시간 전화 연결 오류'); stopJarvisLiveCall(); };
-    liveWs.onclose = () => { if (liveActive) stopJarvisLiveCall(); };
+    liveWs.onclose = (ev) => {
+      if (liveActive) {
+        if (ev && ev.code && ev.code !== 1000) {
+          showToast(`📞 통화 연결 종료 (${ev.code}${ev.reason ? ': ' + ev.reason : ''})`);
+        }
+        stopJarvisLiveCall();
+      }
+    };
 
     liveTimerId = setInterval(() => {
       if (!liveActive) return;

@@ -365,6 +365,208 @@ function runProcess(cmd, args, opts = {}) {
   });
 }
 
+function parseKoreanNumberToken(tok) {
+  if (!tok || !/^[일이삼사오육륙칠팔구십백천만]+$/.test(tok)) return null;
+  const digits = { 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 륙: 6, 칠: 7, 팔: 8, 구: 9 };
+  const smallUnits = { 십: 10, 백: 100, 천: 1000 };
+  const parseSub = (s) => {
+    if (!s) return 1;
+    let total = 0, cur = 0, prevUnit = 100000;
+    for (const ch of s) {
+      if (digits[ch] !== undefined) {
+        if (cur !== 0) return null;
+        cur = digits[ch];
+      } else if (smallUnits[ch] !== undefined) {
+        const u = smallUnits[ch];
+        if (u >= prevUnit) return null;
+        prevUnit = u;
+        total += (cur === 0 ? 1 : cur) * u;
+        cur = 0;
+      } else {
+        return null;
+      }
+    }
+    return total + cur;
+  };
+  const manParts = tok.split('만');
+  if (manParts.length > 2) return null;
+  if (manParts.length === 2) {
+    const hi = manParts[0] ? parseSub(manParts[0]) : 1;
+    const lo = manParts[1] ? parseSub(manParts[1]) : 0;
+    if (hi === null || lo === null || hi <= 0) return null;
+    return hi * 10000 + lo;
+  }
+  return parseSub(tok);
+}
+
+function normalizeKoreanDimensionText(text) {
+  if (!text) return '';
+  let s = String(text);
+  s = s.replace(/(?:기대한|기리안|기리한)\s*만\s*정(?:도)?/g, '길이 10000 정도');
+  s = s.replace(/(?:길이|기대|기리)\s*(?:한\s*)?만\s*정(?:도)?/g, '길이 10000 정도');
+  s = s.replace(/(길이|길이가|폭|폭이|유효폭|높이|높이가|전장|스트로크|피치|파이|B\/F|BF)\s*만(?=\s*(?:정도|짜리|쯤|미리|밀리|mm|이상|이하|되는|에서|까지|$|[,.?!]))/gi, '$1 10000');
+  s = s.replace(/(길이|길이가|폭|폭이|유효폭|높이|높이가|전장|스트로크)(만)(정도|짜리|쯤|미리|mm)/g, '$1 10000 $3');
+
+  const hasDimCtx = /(길이|폭|B\/F|BF|높이|스트로크|전장|단|열|파이|mm|미리|밀리|미터|신축|텔레스코픽|컨베이어|벨트|롤러|풀리|드럼|샤프트|프레임|도면|규격|짜리|정도)/i.test(s);
+  if (!hasDimCtx) return s;
+
+  s = s.replace(/(길이|길이가|폭|폭이|유효폭|높이|높이가|전장|스트로크|파이|규격|약)\s+([일이삼사오육륙칠팔구십백천만]{1,10})(?=\s|$|[,.?!]|정도|짜리|쯤|미리|밀리|mm|되는)/g, (m, pfx, numTok) => {
+    const val = parseKoreanNumberToken(numTok);
+    return (val !== null && val >= 100) ? `${pfx} ${val}` : m;
+  });
+  s = s.replace(/(^|\s)([일이삼사오육륙칠팔구십백천만]{1,10})\s*(정도|짜리|쯤|미리|밀리|mm)(?=\s|$|[,.?!]|되는|이상|이하)/gi, (m, lead, numTok, sfx) => {
+    const val = parseKoreanNumberToken(numTok);
+    const minVal = /^(미리|밀리|mm)$/i.test(sfx) ? 10 : 100;
+    return (val !== null && val >= minVal) ? `${lead}${val} ${sfx}` : m;
+  });
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+const NAS_STOPWORDS = new Set([
+  '길이', '길이가', '폭', '폭이', '높이', '높이가', '전장', '정도', '약', '한', '좀', '다',
+  '뽑았을때', '뽑았을', '뽑으면', '폈을때', '늘렸을때', '접었을때', '접었을', '접으면', '때',
+  '되는', '되는거', '되는것', '있는', '있는거', '있나', '찾아봐', '찾아줘', '찾아', '검색', '검색해',
+  '알려줘', '보여줘', '나스에서', '나스', '도면', '도면에서', '파일', '자료', '컨베이어', '설비',
+  '거', '것', '한번', '짜리', '쯤', '기대한', '만정', '기리안', 'mm', '미리', '밀리'
+]);
+
+async function runSmartNasSearch(rawQuery, rawMode = 'nas_path') {
+  const pyExe = fs.existsSync(HERMES_PY) ? HERMES_PY : WHISPER_PY;
+  const nasScript = path.join(NAS_DIR, 'tools', 'nas_search.py');
+  if (!fs.existsSync(nasScript)) {
+    return 'NAS 검색 도구(nas_search.py)를 찾을 수 없습니다.';
+  }
+  const runNas = (args, timeoutMs = 15000) => runProcess(pyExe, ['-I', nasScript, ...args], { cwd: NAS_DIR, timeoutMs });
+
+  const qNorm = normalizeKoreanDimensionText(rawQuery);
+  let qExpanded = qNorm.replace(/(\d+(?:\.\d+)?)\s*(?:m|미터)(?=\s|$|[,.?!]|정도|짜리)/gi, (_, num) => {
+    const mm = Math.round(parseFloat(num) * 1000);
+    return Number.isFinite(mm) && mm >= 500 ? String(mm) : _;
+  });
+
+  const rawTokens = qExpanded.split(/[\s,/?!]+/).map(t => t.replace(/(정도|짜리|쯤|에서|으로|로)$/g, '').trim()).filter(Boolean);
+  const cleanTokens = rawTokens.filter(t => !NAS_STOPWORDS.has(t.toLowerCase()));
+  const numTokens = cleanTokens.filter(t => /^\d{3,6}$/.test(t));
+  const wordTokens = cleanTokens.filter(t => !/^\d+$/.test(t));
+  const searchTokens = cleanTokens.length ? cleanTokens : rawTokens.slice(0, 3);
+
+  const isTelescopic = searchTokens.some(t => /신축|텔레스|telescopic|^tb\d/i.test(t));
+  const hasNasHint = /나스|nas|신축|텔레스|telescopic/i.test(qNorm) || rawMode.startsWith('nas');
+
+  if ((rawMode === 'local_path' || rawMode === 'local_text') && !hasNasHint) {
+    const filesTxt = path.join(__dirname, 'local_index', 'files.txt');
+    const terms = searchTokens.map(t => t.toLowerCase());
+    const hits = [];
+    if (rawMode === 'local_path' && fs.existsSync(filesTxt) && terms.length) {
+      const lines = fs.readFileSync(filesTxt, 'utf8').split(/\r?\n/);
+      for (const line of lines) {
+        const parts = line.split('\t');
+        const p = parts[0] || '';
+        const low = p.toLowerCase();
+        if (p && terms.every(t => low.includes(t))) {
+          hits.push(`- ${p}${parts[2] ? ` (${parts[2]})` : ''}`);
+          if (hits.length >= 12) break;
+        }
+      }
+      if (hits.length) return `내 PC 경로 검색 결과 (${hits.length}건):\n${hits.join('\n')}`;
+    }
+    const localQuery = searchTokens.join(' ');
+    if (localQuery) {
+      const lr = await runProcess(pyExe, ['-I', path.join(__dirname, 'local_search.py'), 'text', localQuery], { timeoutMs: 15000 });
+      const lOut = (lr.stdout || lr.stderr || '').trim();
+      if (lOut && !/결과 없음/.test(lOut)) return lOut.slice(0, 2500);
+    }
+  }
+
+  if (isTelescopic) {
+    const extraWords = wordTokens.filter(t => !/^신축$/i.test(t) && !/^텔레스코픽$/i.test(t) && !/^telescopic$/i.test(t));
+    const sections = [];
+    if (numTokens.length) {
+      const dim = numTokens[0];
+      const dimComma = dim.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      const [rTel, rTelEn, r004, r3d5m] = await Promise.all([
+        runNas(['text', dim, ...extraWords, '--in', '텔레스코픽', '--max', '12']),
+        runNas(['text', dim, 'Telescopic', ...extraWords, '--max', '8']),
+        runNas(['text', dim, ...extraWords, '--in', '004.신축', '--max', '8']),
+        (dim === '10000' || dim === '10,000')
+          ? runNas(['path', '3단', '5m', ...extraWords, '--files', '--max', '10'])
+          : Promise.resolve({ stdout: '' }),
+      ]);
+      const parseBlocks = (txt) => {
+        const blocks = [];
+        let cur = null;
+        for (const l of (txt || '').split(/\r?\n/)) {
+          if (l.startsWith('■ ')) {
+            if (cur) blocks.push(cur);
+            cur = { path: l.slice(2).trim(), lines: [] };
+          } else if (cur && /^\s/.test(l)) {
+            cur.lines.push(l.trim());
+          }
+        }
+        if (cur) blocks.push(cur);
+        const dimRe = new RegExp(`(?:^|\\D)${dim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\D)`);
+        const seenNames = new Set();
+        return blocks.filter(b => {
+          const base = path.basename(b.path).toLowerCase();
+          if (seenNames.has(base)) return false;
+          const okLine = b.lines.some(s => dimRe.test(s) && !/물류창고 신축공사|신축설계|EL\+|SL EL|FL EL/i.test(s));
+          if (!okLine) return false;
+          seenNames.add(base);
+          return true;
+        }).slice(0, 4).map(b => `- ${b.path} [${b.lines.slice(0, 2).join(' | ')}]`);
+      };
+      const a = parseBlocks(rTel.stdout);
+      const b = parseBlocks(rTelEn.stdout);
+      const c = parseBlocks(r004.stdout);
+      if (a.length) sections.push('[NAS 텔레스코픽 치수 일치 도면]\n' + a.join('\n'));
+      if (b.length) sections.push('[NAS Telescopic 영문 치수 일치 도면]\n' + b.join('\n'));
+      if (r3d5m.stdout) {
+        const seen5m = new Set();
+        const mLines = r3d5m.stdout.split(/\r?\n/).filter(l => l.startsWith('Z:\\') && !/\.bak$/i.test(l)).filter(l => {
+          const base = path.basename(l.split('\t')[0]).toLowerCase();
+          if (seen5m.has(base)) return false;
+          seen5m.add(base);
+          return /\.dwg$/i.test(base);
+        }).slice(0, 5).map(l => `- ${l.split('\t')[0]}`);
+        if (mLines.length) {
+          sections.push('[3단 5M 신축 규격(TB3ST 5M: 본체 5000 + 인출 5000 = 총길이 10000mm)]\n' + mLines.join('\n'));
+        }
+      }
+      if (c.length) sections.push('[NAS 004.신축 폴더 내 치수 일치]\n' + c.join('\n'));
+      if (dimComma !== dim && !sections.length) {
+        const rCom = await runNas(['text', dimComma, '--in', '004.신축', '--max', '6']);
+        const dLines = parseBlocks(rCom.stdout);
+        if (dLines.length) sections.push('[NAS 004.신축 콤마 치수]\n' + dLines.join('\n'));
+      }
+    } else {
+      const [r004, rTel] = await Promise.all([
+        runNas(['path', '004.신축', ...extraWords, '--files', '--max', '12']),
+        runNas(['path', '텔레스코픽', ...extraWords, '--files', '--max', '8']),
+      ]);
+      const pLines = [...(r004.stdout || '').split(/\r?\n/), ...(rTel.stdout || '').split(/\r?\n/)].filter(l => l.startsWith('Z:\\'));
+      if (pLines.length) sections.push('[NAS 004.신축 / 텔레스코픽 경로]\n' + [...new Set(pLines)].slice(0, 16).join('\n'));
+    }
+    if (sections.length) return sections.join('\n\n').slice(0, 2600);
+  }
+
+  if (!searchTokens.length) return '검색 키워드를 파악하지 못했습니다. 현장명·설비명·규격을 다시 말씀해 주세요.';
+  const pathRes = await runNas(['path', ...searchTokens, '--files', '--max', '15']);
+  const pathOut = (pathRes.stdout || '').trim();
+  const pathCount = Number((pathOut.match(/==\s*(\d+)건/) || [])[1] || 0);
+  if (pathCount > 0) return pathOut.slice(0, 2500);
+
+  const hasLongToken = searchTokens.some(t => t.length >= 3);
+  if (rawMode === 'nas_text' || hasLongToken) {
+    const textArgs = hasLongToken
+      ? ['text', ...searchTokens, '--max', '12']
+      : ['text', searchTokens[searchTokens.length - 1], '--in', searchTokens[0], '--max', '10'];
+    const textRes = await runNas(textArgs, 15000);
+    const textOut = (textRes.stdout || textRes.stderr || '').trim();
+    if (textOut) return textOut.slice(0, 2500);
+  }
+  return `NAS 검색 결과 0건 (검색어: ${searchTokens.join(' ')}, 2026-11-17 색인 기준)`;
+}
+
 function listClaudeSessions() {
   if (!fs.existsSync(SESSIONS_DIR)) return [];
   const files = fs.readdirSync(SESSIONS_DIR).filter(f => f.endsWith('.json'));
@@ -1138,8 +1340,9 @@ const server = http.createServer(async (req, res) => {
 1. 한국어로 자연스럽고 친근한 구어체 존댓말로 대답해.
 2. 전화 통화 중이므로 핵심만 2~3문장(5~10초)으로 아주 간결하게 말해. 길게 나열하지 마.
 3. NAS 도면, 내 PC 도면, 슬랙, 회사 메일, 캘린더 일정, 할 일, 통화 기록, 방금 보던 PC 창/도면을 물어보면 반드시 제공된 도구를 호출해서 실제 데이터를 확인한 뒤 대답해. 절대 지어내지 마.
-4. 도구를 호출하기 직전에는 "잠시만요, 바로 찾아볼게요"처럼 짧게 한마디 하고 호출해.
+4. 도구가 필요한 질문이면 말로만 "찾아볼게요"라고 멈추지 말고, 반드시 즉시 해당 도구를 호출(function call)해서 결과를 받은 뒤 한 번에 구체적인 파일명·수치로 답해.
 5. 복잡한 종합 보고서나 옵시디언 문서 정리가 필요하면 ask_hermes 도구를 호출해.
+6. 설비 길이·폭(B/F)·높이(H)·스트로크·규격 문맥에서 한글 수사나 발음 오인식('만'/'길이만'/'기대한 만정'→10000, '천오백'→1500, '칠백일십'→710 등)이 나오면 반드시 아라비아 숫자(mm 단위)로 해석해서 search_nas에 넣어. NAS에서 신축 컨베이어(Telescopic C/V)는 '004.신축' 및 '텔레스코픽' 폴더에 있으며, 예컨대 3단 5M(TB3ST 5M)가 접었을 때 5000mm·다 뽑았을 때 총길이 10000mm 규격이다. NAS 질문이면 mode를 'nas_path' 또는 'nas_text'로 호출해.
 ${telosSnap ? `\n[나의 핵심 목표·우선순위 (TELOS)]\n${telosSnap}` : ''}
 ${todoSnap ? `\n[현재 미완료 할 일]\n${todoSnap}` : ''}
 ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
@@ -1149,11 +1352,12 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           {
             name: 'search_nas',
             description: '회사 설계 NAS(Z:) 또는 내 PC 바탕화면 도면(경로/DWG 글자DB)을 검색합니다.',
+            behavior: 'BLOCKING',
             parameters: {
               type: 'OBJECT',
               properties: {
-                query: { type: 'STRING', description: '검색할 현장명, 도면번호, 품목 키워드 (예: 물류센터, 프로젝트A, 컨베이어)' },
-                mode: { type: 'STRING', description: '검색 대상: local_text(내PC 도면 글자DB), local_path(내PC 파일경로), nas_path(NAS 경로), nas_text(NAS 글자DB). 기본값 local_path' }
+                query: { type: 'STRING', description: '검색할 현장명, 도면번호, 설비·치수 키워드 (예: 신축 10000, 물류센터, 프로젝트A)' },
+                mode: { type: 'STRING', description: '검색 대상: nas_path(NAS 경로), nas_text(NAS 도면 글자DB), local_path(내PC 파일경로), local_text(내PC 도면 글자DB). NAS/신축 질문이면 nas_path 또는 nas_text 사용' }
               },
               required: ['query']
             }
@@ -1161,6 +1365,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           {
             name: 'search_calls',
             description: '분석된 전화 통화 기록 본문과 최근 통화 목록에서 특정 사람 이름이나 키워드를 검색합니다.',
+            behavior: 'BLOCKING',
             parameters: {
               type: 'OBJECT',
               properties: {
@@ -1172,6 +1377,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           {
             name: 'get_calendar_and_todos',
             description: '구글 캘린더 일정과 미완료 할 일 목록을 조회합니다.',
+            behavior: 'BLOCKING',
             parameters: {
               type: 'OBJECT',
               properties: {
@@ -1182,6 +1388,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           {
             name: 'add_todo',
             description: '새로운 할 일을 할 일 체크리스트와 구글 캘린더에 등록합니다.',
+            behavior: 'BLOCKING',
             parameters: {
               type: 'OBJECT',
               properties: {
@@ -1194,6 +1401,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           {
             name: 'read_slack',
             description: '회사 슬랙(your-workspace)의 채널 목록이나 최근 메시지, 검색 결과를 읽기 전용으로 조회합니다.',
+            behavior: 'BLOCKING',
             parameters: {
               type: 'OBJECT',
               properties: {
@@ -1205,6 +1413,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           {
             name: 'read_mail',
             description: '하이웍스 회사 메일(your-work@company.com)의 최근 메일이나 특정 키워드 메일을 읽기 전용으로 조회합니다.',
+            behavior: 'BLOCKING',
             parameters: {
               type: 'OBJECT',
               properties: {
@@ -1215,6 +1424,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           {
             name: 'get_pc_activity',
             description: '내 PC에서 오늘 또는 특정 날짜/시간대에 열어봤던 프로그램·CAD 도면·웹페이지 활성 창 기록을 조회합니다.',
+            behavior: 'BLOCKING',
             parameters: {
               type: 'OBJECT',
               properties: {
@@ -1226,6 +1436,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           {
             name: 'ask_hermes',
             description: '복잡한 다단계 종합 조사, 옵시디언 문서 작성/정리 등 고급 추론이 필요할 때 헤르메스(GPT-6)에게 작업을 위임합니다.',
+            behavior: 'BLOCKING',
             parameters: {
               type: 'OBJECT',
               properties: {
@@ -1240,7 +1451,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
       return jsonResponse(res, 200, {
         ok: true,
         wsUrl: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${apiKey}`,
-        model: 'models/gemini-2.5-flash-native-audio-latest',
+        model: 'models/gemini-3.8-live',
         monthlyMinutes,
         systemInstruction,
         tools,
@@ -1254,37 +1465,9 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
       try {
         if (name === 'search_nas') {
           const q = String(args.query || '').trim();
-          const mode = String(args.mode || 'local_path');
-          if (mode === 'local_path') {
-            // Ultra-fast direct Node.js search over D:\JarvisHub\local_index\files.txt (~15ms!)
-            const filesTxt = path.join(__dirname, 'local_index', 'files.txt');
-            if (!fs.existsSync(filesTxt)) return jsonResponse(res, 200, { ok: true, result: '내 PC 도면 색인이 없습니다.' });
-            const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-            const lines = fs.readFileSync(filesTxt, 'utf8').split(/\r?\n/);
-            const hits = [];
-            for (const line of lines) {
-              const parts = line.split('\t');
-              const p = parts[0] || '';
-              const low = p.toLowerCase();
-              if (p && terms.every(t => low.includes(t))) {
-                hits.push(`- ${p}${parts[2] ? ` (${parts[2]})` : ''}`);
-                if (hits.length >= 12) break;
-              }
-            }
-            if (hits.length) {
-              return jsonResponse(res, 200, { ok: true, result: `내 PC 경로 검색 결과 (${hits.length}건):\n${hits.join('\n')}` });
-            }
-            // Fallback to local_text DWG internal text DB automatically if path had 0 hits!
-            const r = await runProcess(WHISPER_PY, [path.join(__dirname, 'local_search.py'), 'text', q], { timeoutMs: 20000 });
-            return jsonResponse(res, 200, { ok: true, result: (r.stdout || r.stderr || '검색 결과 없음').slice(0, 2500) });
-          } else if (mode === 'local_text') {
-            const r = await runProcess(WHISPER_PY, [path.join(__dirname, 'local_search.py'), 'text', q], { timeoutMs: 20000 });
-            return jsonResponse(res, 200, { ok: true, result: (r.stdout || r.stderr || '검색 결과 없음').slice(0, 2500) });
-          } else {
-            const flag = mode === 'nas_text' ? '-Text' : '-Path';
-            const r = await runProcess('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'D:\\\\NAS_Search_Tools\\nas_search.ps1', flag, q], { timeoutMs: 25000 });
-            return jsonResponse(res, 200, { ok: true, result: (r.stdout || r.stderr || 'NAS 검색 결과 없음').slice(0, 2500) });
-          }
+          const mode = String(args.mode || 'nas_path');
+          const out = await runSmartNasSearch(q, mode);
+          return jsonResponse(res, 200, { ok: true, result: out });
         }
         if (name === 'search_calls') {
           const q = String(args.query || '').trim().toLowerCase();
@@ -1377,7 +1560,8 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           const gEntries = Object.entries(readGlossary()).slice(0, 60).map(([w, r]) => `${w}→${r}`).join(', ');
           const gHint = gEntries ? `\n자주 틀리는 단어 교정(오인식→정확표기): ${gEntries}` : '';
           const sttPrompt = `이 한국어 음성을 정확하게 텍스트로 받아쓰세요. 군더더기 설명이나 따옴표 없이 받아쓴 문장만 출력하세요.
-자주 나오는 용어: MyCompany, 오토캐드, 레이아웃스튜디오, 스큐컨베이어, 컨베이어, 710폭, 도면, 가이드, 프레임, BOM, NAS, 옵시디언, 클로드, 제미나이, 헤르메스, 자비스, 프로젝트, 체크리스트.${gHint}`;
+자주 나오는 용어: MyCompany, 오토캐드, 레이아웃스튜디오, 스큐컨베이어, 컨베이어, 신축, 텔레스코픽, 710폭, 도면, 가이드, 프레임, BOM, NAS, 옵시디언, 클로드, 제미나이, 헤르메스, 자비스, 프로젝트, 체크리스트.
+설비 길이·폭(B/F)·높이·단수·파이 등 치수 문맥에서 들리는 수사(예: 길이 만 정도, 천오백, 칠백일십, 오천)는 반드시 아라비아 숫자(10000, 1500, 710, 5000)로 표기하세요. 예: '신축 길이 10000 정도'.${gHint}`;
           const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1394,7 +1578,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
           const gJson = await gRes.json();
           if (gRes.ok) {
             const text = (gJson.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
-            if (text) return jsonResponse(res, 200, { ok: true, text });
+            if (text) return jsonResponse(res, 200, { ok: true, text: normalizeKoreanDimensionText(text) });
           }
         } catch (e) {
           console.error('[Gemini STT fallback]', e.message);
@@ -1404,7 +1588,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
       fs.writeFileSync(tmpFile, buf);
       try {
         const r = await runProcess(WHISPER_PY, [path.join(__dirname, 'transcribe.py'), tmpFile], { timeoutMs: 90000 });
-        return jsonResponse(res, 200, { ok: r.code === 0, text: (r.stdout || '').trim(), err: r.stderr });
+        return jsonResponse(res, 200, { ok: r.code === 0, text: normalizeKoreanDimensionText((r.stdout || '').trim()), err: r.stderr });
       } finally {
         try { fs.unlinkSync(tmpFile); } catch {}
       }
@@ -1413,17 +1597,23 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
     // API: NAS & Local PC Drawing Search
     if (pathname === '/api/nas/search' && req.method === 'GET') {
       const mode = url.searchParams.get('mode') || 'path';
-      const q = (url.searchParams.get('q') || '').trim();
+      const qRaw = (url.searchParams.get('q') || '').trim();
+      const qNorm = normalizeKoreanDimensionText(qRaw);
+      const qTokens = qNorm.split(/\s+/).filter(Boolean);
+      const pyExe = fs.existsSync(HERMES_PY) ? HERMES_PY : WHISPER_PY;
       if (mode === 'local_path' || mode === 'local_text') {
         const sub = mode === 'local_path' ? 'path' : 'text';
-        const pyArgs = ['-I', path.join(__dirname, 'local_search.py'), sub, q];
-        const r = await runProcess(HERMES_PY, pyArgs, { cwd: __dirname, timeoutMs: 30000 });
+        const pyArgs = ['-I', path.join(__dirname, 'local_search.py'), sub, qNorm];
+        const r = await runProcess(pyExe, pyArgs, { cwd: __dirname, timeoutMs: 30000 });
         return jsonResponse(res, 200, { ok: r.code === 0, output: (r.stdout || r.stderr || '').trim() });
       }
       if (!['path', 'text', 'code', 'info'].includes(mode)) return jsonResponse(res, 400, { error: 'Invalid mode' });
       const pyArgs = ['-I', path.join(NAS_DIR, 'tools', 'nas_search.py'), mode];
-      if (mode !== 'info' && q) pyArgs.push(q);
-      const r = await runProcess(HERMES_PY, pyArgs, { cwd: NAS_DIR, timeoutMs: 30000 });
+      if (mode !== 'info' && qTokens.length) {
+        if (mode === 'code') pyArgs.push(qTokens.join(' '));
+        else pyArgs.push(...qTokens);
+      }
+      const r = await runProcess(pyExe, pyArgs, { cwd: NAS_DIR, timeoutMs: 30000 });
       return jsonResponse(res, 200, { ok: r.code === 0, output: (r.stdout || r.stderr || '').trim() });
     }
 
