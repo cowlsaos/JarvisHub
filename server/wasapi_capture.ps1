@@ -21,6 +21,7 @@ public static class WasapiOmniRecorder
     private const int AUDCLNT_SHAREMODE_SHARED = 0;
     private const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
     private const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
+    private const int AUDCLNT_S_BUFFER_EMPTY = 0x08890001;
     private const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
     private const int DEVICE_STATE_ACTIVE = 1;
     private const int TARGET_RATE = 48000;
@@ -345,101 +346,142 @@ public static class WasapiOmniRecorder
 
     private static void RunRenderTap(RenderTap tap)
     {
-        IMMDeviceEnumerator enumerator = null;
-        IMMDevice device = null;
-        IAudioClient audioClient = null;
-        IAudioCaptureClient captureClient = null;
-        IntPtr pFormat = IntPtr.Zero;
-
         try
         {
-            enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
-            int hr = enumerator.GetDevice(tap.Id, out device);
-            if (hr != 0 || device == null) return;
-
-            Guid iidAc = IID_IAudioClient;
-            object objClient;
-            hr = device.Activate(ref iidAc, CLSCTX_ALL, IntPtr.Zero, out objClient);
-            if (hr != 0 || objClient == null) return;
-            audioClient = (IAudioClient)objClient;
-
-            hr = audioClient.GetMixFormat(out pFormat);
-            if (hr != 0 || pFormat == null) return;
-
-            int srcRate, srcCh, srcBits, blockAlign;
-            bool isFloat;
-            ParseMixFormat(pFormat, out srcRate, out srcCh, out srcBits, out blockAlign, out isFloat);
-
-            hr = audioClient.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 10000000, 0, pFormat, IntPtr.Zero);
-            if (hr != 0) return;
-
-            Guid iidCap = IID_IAudioCaptureClient;
-            object objCap;
-            hr = audioClient.GetService(ref iidCap, out objCap);
-            if (hr != 0 || objCap == null) return;
-            captureClient = (IAudioCaptureClient)objCap;
-
-            hr = audioClient.Start();
-            if (hr != 0) return;
-
-            double frac = 0.0;
-            while (!_stop)
+            for (int attempt = 0; attempt < 4 && !_stop; attempt++)
             {
-                uint packetLen = 0;
-                hr = captureClient.GetNextPacketSize(out packetLen);
-                if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr != 0) break;
+                if (attempt > 0) Thread.Sleep(250);
 
-                if (packetLen == 0)
+                IMMDeviceEnumerator enumerator = null;
+                IMMDevice device = null;
+                IAudioClient audioClient = null;
+                IAudioCaptureClient captureClient = null;
+                IntPtr pFormat = IntPtr.Zero;
+                bool keepRetrying = false;
+
+                try
                 {
-                    Thread.Sleep(8);
-                    continue;
+                    enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+                    int hr = enumerator.GetDevice(tap.Id, out device);
+                    if (hr != 0 || device == null) break;
+
+                    int devState = 0;
+                    if (device.GetState(out devState) != 0 || devState != DEVICE_STATE_ACTIVE) break;
+
+                    Guid iidAc = IID_IAudioClient;
+                    object objClient;
+                    hr = device.Activate(ref iidAc, CLSCTX_ALL, IntPtr.Zero, out objClient);
+                    if (hr != 0 || objClient == null) { keepRetrying = true; continue; }
+                    audioClient = (IAudioClient)objClient;
+
+                    hr = audioClient.GetMixFormat(out pFormat);
+                    if (hr != 0 || pFormat == null) { keepRetrying = true; continue; }
+
+                    int srcRate, srcCh, srcBits, blockAlign;
+                    bool isFloat;
+                    ParseMixFormat(pFormat, out srcRate, out srcCh, out srcBits, out blockAlign, out isFloat);
+
+                    hr = audioClient.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 10000000, 0, pFormat, IntPtr.Zero);
+                    if (hr != 0) { keepRetrying = true; continue; }
+
+                    Guid iidCap = IID_IAudioCaptureClient;
+                    object objCap;
+                    hr = audioClient.GetService(ref iidCap, out objCap);
+                    if (hr != 0 || objCap == null) { keepRetrying = true; continue; }
+                    captureClient = (IAudioCaptureClient)objCap;
+
+                    hr = audioClient.Start();
+                    if (hr != 0) { keepRetrying = true; continue; }
+
+                    double frac = 0.0;
+                    while (!_stop)
+                    {
+                        uint packetLen = 0;
+                        hr = captureClient.GetNextPacketSize(out packetLen);
+                        if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr != 0)
+                        {
+                            keepRetrying = true;
+                            break;
+                        }
+
+                        if (packetLen == 0)
+                        {
+                            Thread.Sleep(8);
+                            continue;
+                        }
+
+                        while (packetLen > 0 && !_stop)
+                        {
+                            IntPtr pData;
+                            uint frames, bufFlags;
+                            ulong devPos, qpcPos;
+                            hr = captureClient.GetBuffer(out pData, out frames, out bufFlags, out devPos, out qpcPos);
+                            if (hr == AUDCLNT_S_BUFFER_EMPTY)
+                            {
+                                captureClient.ReleaseBuffer(0);
+                                hr = 0;
+                                break;
+                            }
+                            if (hr != 0)
+                            {
+                                keepRetrying = true;
+                                break;
+                            }
+
+                            try
+                            {
+                                bool silent = (bufFlags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+                                long nowMs = _sw.ElapsedMilliseconds;
+                                if (!silent && frames > 0)
+                                {
+                                    double rms;
+                                    float[] resampled = DecodeAndResampleMono48k(pData, frames, srcRate, srcCh, srcBits, blockAlign, isFloat, 1.0f, ref frac, out rms);
+                                    if (resampled.Length > 0) tap.Push(resampled, rms, nowMs);
+                                }
+                                else
+                                {
+                                    tap.MarkSilent(nowMs);
+                                }
+                            }
+                            finally
+                            {
+                                captureClient.ReleaseBuffer(frames);
+                            }
+
+                            hr = captureClient.GetNextPacketSize(out packetLen);
+                            if (hr != 0)
+                            {
+                                keepRetrying = true;
+                                break;
+                            }
+                        }
+
+                        if (keepRetrying) break;
+                    }
+
+                    try { audioClient.Stop(); } catch { }
+                    if (!keepRetrying) break;
+                }
+                catch
+                {
+                    keepRetrying = true;
+                }
+                finally
+                {
+                    if (pFormat != IntPtr.Zero) Marshal.FreeCoTaskMem(pFormat);
+                    if (captureClient != null) try { Marshal.ReleaseComObject(captureClient); } catch { }
+                    if (audioClient != null) try { Marshal.ReleaseComObject(audioClient); } catch { }
+                    if (device != null) try { Marshal.ReleaseComObject(device); } catch { }
+                    if (enumerator != null) try { Marshal.ReleaseComObject(enumerator); } catch { }
                 }
 
-                while (packetLen > 0 && !_stop)
-                {
-                    IntPtr pData;
-                    uint frames, bufFlags;
-                    ulong devPos, qpcPos;
-                    hr = captureClient.GetBuffer(out pData, out frames, out bufFlags, out devPos, out qpcPos);
-                    if (hr != 0) break;
-
-                    try
-                    {
-                        bool silent = (bufFlags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
-                        long nowMs = _sw.ElapsedMilliseconds;
-                        if (!silent && frames > 0)
-                        {
-                            double rms;
-                            float[] resampled = DecodeAndResampleMono48k(pData, frames, srcRate, srcCh, srcBits, blockAlign, isFloat, 1.0f, ref frac, out rms);
-                            if (resampled.Length > 0) tap.Push(resampled, rms, nowMs);
-                        }
-                        else
-                        {
-                            tap.MarkSilent(nowMs);
-                        }
-                    }
-                    finally
-                    {
-                        captureClient.ReleaseBuffer(frames);
-                    }
-
-                    hr = captureClient.GetNextPacketSize(out packetLen);
-                    if (hr != 0) break;
-                }
+                if (!keepRetrying) break;
             }
-
-            try { audioClient.Stop(); } catch { }
         }
-        catch { }
         finally
         {
             tap.Running = false;
             LogEvent("출력 감시 종료: " + tap.FriendlyName);
-            if (pFormat != IntPtr.Zero) Marshal.FreeCoTaskMem(pFormat);
-            if (captureClient != null) try { Marshal.ReleaseComObject(captureClient); } catch { }
-            if (audioClient != null) try { Marshal.ReleaseComObject(audioClient); } catch { }
-            if (device != null) try { Marshal.ReleaseComObject(device); } catch { }
-            if (enumerator != null) try { Marshal.ReleaseComObject(enumerator); } catch { }
         }
     }
 
@@ -540,6 +582,7 @@ public static class WasapiOmniRecorder
         IMMDeviceEnumerator defEn = null;
         try { defEn = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject()); } catch { }
         long lastDefNameMs = -2000;
+        long lastHeaderFlushMs = 0;
         string lastFallbackDev = "PC 스피커";
 
         using (var fs = new FileStream(wavPath, FileMode.Create, FileAccess.Write, FileShare.Read))
@@ -611,6 +654,13 @@ public static class WasapiOmniRecorder
                         lastDefNameMs = nowMs;
                         lastFallbackDev = QueryDefaultRenderFriendlyName(defEn);
                         _activeSysDev = lastFallbackDev;
+                    }
+                    if (totalDataBytes > 0 && nowMs - lastHeaderFlushMs >= 10000)
+                    {
+                        lastHeaderFlushMs = nowMs;
+                        WriteWavHeader(bw, TARGET_RATE, 1, 16, totalDataBytes);
+                        bw.Seek(0, SeekOrigin.End);
+                        bw.Flush();
                     }
                 }
                 else
@@ -729,10 +779,18 @@ public static class WasapiOmniRecorder
 
                     double frac = 0.0;
                     long lastDefCheckMs = _sw.ElapsedMilliseconds;
+                    long lastHeaderFlushMs = _sw.ElapsedMilliseconds;
 
                     while (!_stop)
                     {
                         long nowMs = _sw.ElapsedMilliseconds;
+                        if (totalDataBytes > 0 && nowMs - lastHeaderFlushMs >= 10000)
+                        {
+                            lastHeaderFlushMs = nowMs;
+                            WriteWavHeader(bw, TARGET_RATE, 1, 16, totalDataBytes);
+                            bw.Seek(0, SeekOrigin.End);
+                            bw.Flush();
+                        }
                         if (nowMs - lastDefCheckMs >= 500)
                         {
                             lastDefCheckMs = nowMs;
@@ -761,6 +819,12 @@ public static class WasapiOmniRecorder
                             uint frames, bufFlags;
                             ulong devPos, qpcPos;
                             hr = captureClient.GetBuffer(out pData, out frames, out bufFlags, out devPos, out qpcPos);
+                            if (hr == AUDCLNT_S_BUFFER_EMPTY)
+                            {
+                                captureClient.ReleaseBuffer(0);
+                                hr = 0;
+                                break;
+                            }
                             if (hr != 0) break;
 
                             try

@@ -1960,14 +1960,53 @@ ${transcriptPart}`;
       return jsonResponse(res, 200, { ok: true, timeline });
     }
 
+    // Helper: Measure 48kHz 16-bit mono WAV peak & active speech seconds directly on disk
+    function measureWavStats(wavPath) {
+      try {
+        if (!fs.existsSync(wavPath)) return { peak: 0, activeSec: 0 };
+        const st = fs.statSync(wavPath);
+        if (st.size <= 44) return { peak: 0, activeSec: 0 };
+        const fd = fs.openSync(wavPath, 'r');
+        const CHUNK = 96000; // 1 second @ 48000 Hz mono 16-bit
+        const buf = Buffer.allocUnsafe(CHUNK);
+        let peak = 0;
+        let activeSec = 0;
+        let pos = 44;
+        try {
+          while (pos < st.size) {
+            const bytesRead = fs.readSync(fd, buf, 0, Math.min(CHUNK, st.size - pos), pos);
+            if (bytesRead < 2) break;
+            const n = bytesRead >> 1;
+            let sumSq = 0;
+            let winPeak = 0;
+            for (let i = 0; i < n; i++) {
+              const v = Math.abs(buf.readInt16LE(i * 2) / 32768);
+              if (v > winPeak) winPeak = v;
+              sumSq += v * v;
+            }
+            if (winPeak > peak) peak = winPeak;
+            const rms = Math.sqrt(sumSq / n);
+            if (rms >= 0.0015 || winPeak >= 0.008) activeSec++;
+            pos += bytesRead;
+          }
+        } finally {
+          fs.closeSync(fd);
+        }
+        return { peak, activeSec };
+      } catch {
+        return { peak: 0, activeSec: 0 };
+      }
+    }
+
     // API: 1-Click PC-Native WASAPI + Screen Zoom Recorder (ZERO browser popup, ZERO checkbox, ZERO 2-min GC cutoff!)
     if (pathname === '/api/meeting/native/start' && req.method === 'POST') {
       if (globalThis.__nativeRec && globalThis.__nativeRec.recording) {
         return jsonResponse(res, 409, { ok: false, error: '이미 PC 원클릭 녹화가 진행 중입니다.' });
       }
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
-      const titleRaw = String(body.title || '줌미팅').replace(/[\\/:*?"<>|]/g, '_').trim() || '줌미팅';
-      const withVideo = body.video !== false;
+      const testOnly = Boolean(body.testOnly);
+      const titleRaw = String(body.title || (testOnly ? '사전점검' : '줌미팅')).replace(/[\\/:*?"<>|]/g, '_').trim() || '줌미팅';
+      const withVideo = !testOnly && body.video !== false;
       const now = new Date();
       const pad = n => String(n).padStart(2, '0');
       const stamp = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
@@ -1984,7 +2023,7 @@ ${transcriptPart}`;
         path.join(__dirname, 'wasapi_capture.ps1'), '-OutDir', folder, '-StopFlag', stopFlag
       ], { windowsHide: true, stdio: 'ignore' });
 
-      const spkProc = spawn('powershell.exe', [
+      const spkProc = testOnly ? null : spawn('powershell.exe', [
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
         path.join(__dirname, 'zoom_speaker_watch.ps1'), '-OutFile', spkFile
       ], { windowsHide: true, stdio: 'ignore' });
@@ -2003,6 +2042,7 @@ ${transcriptPart}`;
 
       const recState = {
         recording: true,
+        testOnly,
         startedAt: Date.now(),
         title: titleRaw,
         folder,
@@ -2021,38 +2061,40 @@ ${transcriptPart}`;
         silentWarning: false,
         watchTimer: null,
       };
-      recState.watchTimer = setInterval(() => {
-        try {
-          if (!recState.recording) return;
-          let lvls = {};
-          const lp = path.join(recState.folder, 'levels.json');
-          if (fs.existsSync(lp)) lvls = JSON.parse(fs.readFileSync(lp, 'utf8').replace(/^\uFEFF/, '') || '{}');
-          const sysVal = Number(lvls.sys || 0);
-          if (sysVal >= 2) {
-            recState.lastSysSoundAt = Date.now();
-            recState.silentWarning = false;
-          }
-          let spkLines = 0;
-          if (fs.existsSync(recState.spkFile)) {
-            const spkTxt = fs.readFileSync(recState.spkFile, 'utf8');
-            spkLines = (spkTxt.match(/^\[\d{2}:\d{2}\]\s+.+발언/gm) || []).length;
-          }
-          if (sysVal >= 2) {
-            recState.lastSpkCount = spkLines;
-          } else if (spkLines > recState.lastSpkCount && (Date.now() - recState.lastSysSoundAt) > 25000) {
-            recState.silentWarning = true;
-            recState.lastSpkCount = spkLines;
-            if (Date.now() - recState.silentWarnSentAt > 180000) {
-              recState.silentWarnSentAt = Date.now();
-              enqueueAppNotification({
-                title: '⚠️ 줌 회의 상대방 소리 미감지 경고!',
-                body: 'Zoom에서 발언자가 감지되었으나 25초 이상 PC 소리가 0입니다. 음소거/출력 장치를 확인해 주세요!',
-                tab: 'calls',
-              });
+      if (!testOnly) {
+        recState.watchTimer = setInterval(() => {
+          try {
+            if (!recState.recording) return;
+            let lvls = {};
+            const lp = path.join(recState.folder, 'levels.json');
+            if (fs.existsSync(lp)) lvls = JSON.parse(fs.readFileSync(lp, 'utf8').replace(/^\uFEFF/, '') || '{}');
+            const sysVal = Number(lvls.sys || 0);
+            if (sysVal >= 2) {
+              recState.lastSysSoundAt = Date.now();
+              recState.silentWarning = false;
             }
-          }
-        } catch {}
-      }, 4000);
+            let spkLines = 0;
+            if (fs.existsSync(recState.spkFile)) {
+              const spkTxt = fs.readFileSync(recState.spkFile, 'utf8');
+              spkLines = (spkTxt.match(/^\[\d{2}:\d{2}\]\s+.+발언/gm) || []).length;
+            }
+            if (sysVal >= 2) {
+              recState.lastSpkCount = spkLines;
+            } else if (spkLines > recState.lastSpkCount && (Date.now() - recState.lastSysSoundAt) > 25000) {
+              recState.silentWarning = true;
+              recState.lastSpkCount = spkLines;
+              if (Date.now() - recState.silentWarnSentAt > 180000) {
+                recState.silentWarnSentAt = Date.now();
+                enqueueAppNotification({
+                  title: '⚠️ 줌 회의 상대방 소리 미감지 경고!',
+                  body: 'Zoom에서 발언자가 감지되었으나 25초 이상 PC 소리가 0입니다. 음소거/출력 장치를 확인해 주세요!',
+                  tab: 'calls',
+                });
+              }
+            }
+          } catch {}
+        }, 4000);
+      }
       globalThis.__nativeRec = recState;
       return jsonResponse(res, 200, { ok: true, folder, withVideo });
     }
@@ -2095,14 +2137,17 @@ ${transcriptPart}`;
         const t = setTimeout(() => { try { proc.kill(); } catch {} resolve(); }, ms);
         proc.once('exit', () => { clearTimeout(t); resolve(); });
       });
-      await Promise.all([waitProc(r.audioProc, 4500), waitProc(r.vidProc, 4500)]);
+      await Promise.all([waitProc(r.audioProc, 8000), waitProc(r.vidProc, 15000)]);
 
-      // 2. Merge sys_audio.wav (+ optional comm_audio.wav for Bluetooth Hands-Free) + mic_audio.wav -> meeting_audio.m4a
+      // 2. Measure audio tracks + merge sys_audio.wav (+ optional comm_audio.wav) + mic_audio.wav -> meeting_audio.m4a
       const sysWav = path.join(r.folder, 'sys_audio.wav');
       const commWav = path.join(r.folder, 'comm_audio.wav');
       const micWav = path.join(r.folder, 'mic_audio.wav');
       const outAudio = path.join(r.folder, 'meeting_audio.m4a');
       const outVideo = path.join(r.folder, 'meeting_video.mp4');
+
+      const sysStats = measureWavStats(sysWav);
+      const micStats = measureWavStats(micWav);
 
       const runFf = (args) => new Promise((resolve) => {
         const p = spawn(r.ffmpegPath, args, { windowsHide: true, stdio: 'ignore' });
@@ -2113,7 +2158,7 @@ ${transcriptPart}`;
       const wavInputs = [sysWav, commWav, micWav].filter(f => fs.existsSync(f) && fs.statSync(f).size > 100);
       if (wavInputs.length >= 2) {
         const ffArgs = ['-hide_banner', '-y'];
-        for (const f of wavInputs) ffArgs.push('-i', f);
+        for (const f of wavInputs) ffArgs.push('-ignore_length', '1', '-i', f);
         const labels = wavInputs.map((_, i) => `[${i}:a]`).join('');
         ffArgs.push(
           '-filter_complex', `${labels}amix=inputs=${wavInputs.length}:duration=longest:dropout_transition=0,volume=${wavInputs.length}.0[aout]`,
@@ -2121,7 +2166,29 @@ ${transcriptPart}`;
         );
         await runFf(ffArgs);
       } else if (wavInputs.length === 1) {
-        await runFf(['-hide_banner', '-y', '-i', wavInputs[0], '-c:a', 'aac', '-b:a', '64k', outAudio]);
+        await runFf(['-hide_banner', '-y', '-ignore_length', '1', '-i', wavInputs[0], '-c:a', 'aac', '-b:a', '64k', outAudio]);
+      }
+
+      const audioEventsFile = path.join(r.folder, 'audio_events.log');
+      let audioLog = '';
+      try { if (fs.existsSync(audioEventsFile)) audioLog = fs.readFileSync(audioEventsFile, 'utf8').replace(/^\uFEFF/, '').trim(); } catch {}
+
+      if (r.testOnly || body.testOnly) {
+        const audioBase64 = (fs.existsSync(outAudio) && fs.statSync(outAudio).size > 200)
+          ? fs.readFileSync(outAudio).toString('base64')
+          : '';
+        try { fs.rmSync(r.folder, { recursive: true, force: true }); } catch {}
+        globalThis.__nativeRec = null;
+        return jsonResponse(res, 200, {
+          ok: true,
+          testOnly: true,
+          sysPeak: Number(sysStats.peak.toFixed(4)),
+          micPeak: Number(micStats.peak.toFixed(4)),
+          sysActiveSec: sysStats.activeSec,
+          micActiveSec: micStats.activeSec,
+          audioLog,
+          audioBase64,
+        });
       }
 
       let hasVideo = false;
@@ -2129,13 +2196,9 @@ ${transcriptPart}`;
       if (fs.existsSync(r.rawVid) && fs.statSync(r.rawVid).size > 10000 && hasAudio) {
         hasVideo = await runFf([
           '-hide_banner', '-y', '-i', r.rawVid, '-i', outAudio,
-          '-c:v', 'copy', '-c:a', 'copy', '-shortest', outVideo
+          '-c:v', 'copy', '-c:a', 'copy', outVideo
         ]);
       }
-
-      const audioEventsFile = path.join(r.folder, 'audio_events.log');
-      let audioLog = '';
-      try { if (fs.existsSync(audioEventsFile)) audioLog = fs.readFileSync(audioEventsFile, 'utf8').replace(/^\uFEFF/, '').trim(); } catch {}
 
       // Clean temp files once final audio is safely written
       if (hasAudio) {
@@ -2154,6 +2217,7 @@ ${transcriptPart}`;
         `- 일시: ${new Date(r.startedAt).toLocaleString('ko-KR')}`,
         `- 방식: PC 원클릭 WASAPI 네이티브 (${hasVideo ? '화면+PC소리+내마이크' : 'PC소리+내마이크'})`,
         `- 파일: ${finalFile} (${(finalSize / (1024 * 1024)).toFixed(2)} MB)`,
+        `- 음성 감지 검증: PC/상대 ${sysStats.activeSec}초 (피크 ${Math.round(sysStats.peak * 100)}%) · 내 마이크 ${micStats.activeSec}초 (피크 ${Math.round(micStats.peak * 100)}%)`,
         participants ? `- 참석자: ${participants}` : '',
         userNotes ? `\n## 회의 중 메모\n${userNotes}` : '',
         speakerLog ? `\n## Zoom 활성 마이크 발언자 로그\n${speakerLog}` : '',
@@ -2169,6 +2233,8 @@ ${transcriptPart}`;
         audioFile: hasAudio ? outAudio : '',
         hasVideo,
         sizeMB: Number((finalSize / (1024 * 1024)).toFixed(2)),
+        sysActiveSec: sysStats.activeSec,
+        micActiveSec: micStats.activeSec,
         speakerLog,
       });
     }

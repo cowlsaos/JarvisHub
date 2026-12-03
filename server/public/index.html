@@ -504,6 +504,7 @@
           </select>
           <input id="meetingTitleInput" placeholder="회의 제목 (예: 주간 줌미팅)" style="flex:1; min-width:130px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:13px; outline:none;" />
           <button class="btn-ok" id="meetingRecActionBtn">🔴 녹음 시작</button>
+          <button type="button" id="meetingSelfTestBtn" title="회의 시작 전 5초간 PC/버즈 소리 + 내 마이크 실제 녹음 테스트" style="font-size:12px;">🔊 5초 점검</button>
         </div>
         <div id="meetingAudioMeters" class="hidden" style="display:flex; gap:12px; align-items:center; font-size:11.5px; color:var(--muted); background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:5px 10px;">
           <div style="flex:1; display:flex; align-items:center; gap:6px; min-width:0;">
@@ -516,6 +517,7 @@
           </div>
         </div>
         <div id="meetingSilentWarn" class="hidden" style="color:#fca5a5; background:rgba(239,68,68,0.16); border:1px solid rgba(239,68,68,0.45); border-radius:8px; padding:5px 10px; font-size:12px; font-weight:600;">⚠️ Zoom 발언이 감지되었으나 PC 소리가 0입니다! 출력 볼륨·음소거를 확인해 주세요.</div>
+        <div id="meetingSelfTestResult" class="hidden" style="background:#0b1329; border:1px solid rgba(56,189,248,0.45); border-radius:8px; padding:8px 10px; font-size:12px; display:flex; flex-direction:column; gap:6px;"></div>
         <input id="meetingParticipantsInput" placeholder="참석자 이름 (선택, 예: YourName, 홍길동 매니저, 김팀장 — 적으면 화자 정확도 UP!)" style="width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:12px; outline:none;" />
         <textarea id="meetingNotesInput" rows="2" placeholder="회의 중 키워드나 메모를 짧게 적어두면 녹음·발언자 로그와 합쳐 완벽한 회의록으로 정리해 줍니다..." style="width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12.5px; resize:vertical; outline:none;"></textarea>
         <div id="meetingRecHint" style="font-size:11px; color:var(--muted);">💡 줌/화상회의 모드: 팝업에서 <b>전체 화면</b> 선택 + 하단 <b>[시스템 오디오 공유]</b> 체크해 주세요!</div>
@@ -2334,6 +2336,109 @@ document.getElementById('meetingRecToggleBtn').addEventListener('click', () => {
   meetingRecBox.classList.toggle('hidden');
   if (!meetingRecBox.classList.contains('hidden')) refreshMeetingMicList();
 });
+
+const meetingSelfTestBtn = document.getElementById('meetingSelfTestBtn');
+const meetingSelfTestResult = document.getElementById('meetingSelfTestResult');
+if (meetingSelfTestBtn && meetingSelfTestResult) {
+  meetingSelfTestBtn.addEventListener('click', async () => {
+    if (meetingNativeActive || (meetingRecorder && meetingRecorder.state === 'recording')) {
+      showToast('⚠️ 현재 본 녹화가 진행 중입니다.');
+      return;
+    }
+    meetingSelfTestBtn.disabled = true;
+    meetingRecActionBtn.disabled = true;
+    meetingSelfTestBtn.textContent = '⏳ 5초 점검 중...';
+    meetingSelfTestResult.classList.remove('hidden');
+    meetingSelfTestResult.innerHTML = '<span>🔔 테스트 신호음 재생 중입니다! 지금 마이크로 <b>"아아 하나둘"</b> 말씀해 보세요... (5초)</span>';
+    meetingAudioMeters.classList.remove('hidden');
+
+    let testPoll = null;
+    let ac = null;
+    const playChime = (tOffset) => {
+      if (!ac) return;
+      const playTone = (freq, start, dur) => {
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        g.gain.setValueAtTime(0.001, start);
+        g.gain.exponentialRampToValueAtTime(0.12, start + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, start + dur);
+        osc.connect(g);
+        g.connect(ac.destination);
+        osc.start(start);
+        osc.stop(start + dur + 0.02);
+      };
+      playTone(523.25, tOffset, 0.35);
+      playTone(659.25, tOffset + 0.32, 0.45);
+    };
+
+    try {
+      const sRes = await fetch('/api/meeting/native/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: '사전점검', video: false, testOnly: true }),
+      });
+      const sData = await sRes.json();
+      if (!sData.ok) throw new Error(sData.error || '점검 시작 실패');
+
+      try {
+        ac = new (window.AudioContext || window.webkitAudioContext)();
+        if (ac.state === 'suspended') await ac.resume();
+        playChime(ac.currentTime + 0.6);
+        playChime(ac.currentTime + 2.3);
+      } catch {}
+
+      testPoll = setInterval(async () => {
+        try {
+          const sr = await fetch('/api/meeting/native/status');
+          const sd = await sr.json();
+          if (sd && sd.recording) {
+            meterSysBar.style.width = Math.min(100, sd.sys || 0) + '%';
+            meterMicBar.style.width = Math.min(100, sd.mic || 0) + '%';
+            updateNativeMeterLabels(sd);
+          }
+        } catch {}
+      }, 300);
+
+      await new Promise(r => setTimeout(r, 4800));
+      clearInterval(testPoll); testPoll = null;
+      if (ac) { try { ac.close(); } catch {} ac = null; }
+
+      const fRes = await fetch('/api/meeting/native/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ testOnly: true }),
+      });
+      const fd = await fRes.json();
+      if (!fd.ok) throw new Error(fd.error || '점검 종료 실패');
+
+      const sysOk = Number(fd.sysPeak || 0) >= 0.002;
+      const micOk = Number(fd.micPeak || 0) >= 0.003;
+      const devLines = String(fd.audioLog || '').split(/\r?\n/).filter(Boolean).slice(0, 5).map(escapeHtml).join('<br/>');
+      meetingSelfTestResult.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span><b>🔊 PC/버즈 출력:</b> ${sysOk ? `<span style="color:#4ade80;">✅ 정상 캡처 (${Math.round(fd.sysPeak * 100)}%)</span>` : '<span style="color:#f87171;">⚠️ 미감지 (볼륨 확인)</span>'}</span>
+          <span><b>🎤 내 마이크:</b> ${micOk ? `<span style="color:#4ade80;">✅ 정상 녹음 (${Math.round(fd.micPeak * 100)}%)</span>` : '<span style="color:#fbbf24;">⚠️ 소리 작음/음소거</span>'}</span>
+          <button type="button" id="closeSelfTestBtn" style="padding:2px 8px;font-size:11px;">닫기</button>
+        </div>
+        ${fd.audioBase64 ? `<audio controls src="data:audio/mp4;base64,${fd.audioBase64}" style="width:100%;height:32px;"></audio>` : ''}
+        ${devLines ? `<div style="font-size:11px;color:var(--muted);line-height:1.4;">${devLines}</div>` : ''}
+      `;
+      const cb = document.getElementById('closeSelfTestBtn');
+      if (cb) cb.addEventListener('click', () => meetingSelfTestResult.classList.add('hidden'));
+    } catch (e) {
+      if (testPoll) clearInterval(testPoll);
+      if (ac) { try { ac.close(); } catch {} }
+      meetingSelfTestResult.innerHTML = `<span style="color:#f87171;">❌ 5초 점검 오류: ${escapeHtml(e.message)}</span>`;
+    } finally {
+      stopMeetingMeters();
+      meetingSelfTestBtn.disabled = false;
+      meetingRecActionBtn.disabled = false;
+      meetingSelfTestBtn.textContent = '🔊 5초 점검';
+    }
+  });
+}
 meetingRecActionBtn.addEventListener('click', async () => {
   if (meetingNativeActive) {
     if (meetingNativePollId) { clearInterval(meetingNativePollId); meetingNativePollId = null; }
@@ -2349,7 +2454,7 @@ meetingRecActionBtn.addEventListener('click', async () => {
       });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || '저장 실패');
-      showToast(`✅ 원클릭 녹화 저장 완료 (${data.sizeMB}MB${data.hasVideo ? ', 영상+음성' : ', 고음질 음성'})! 안티그래비티에게 "방금 줌미팅 정리해줘"라고 해주세요.`);
+      showToast(`✅ 녹화 저장 완료 (${data.sizeMB}MB · 상대 ${data.sysActiveSec || 0}초 · 마이크 ${data.micActiveSec || 0}초 감지)!`);
       document.getElementById('meetingTitleInput').value = '';
       document.getElementById('meetingNotesInput').value = '';
     } catch (e) {
