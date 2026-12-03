@@ -158,8 +158,18 @@ $tray.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 
+function Start-JarvisBootHud {
+  $hudExe = "D:\JarvisHub\JarvisBootHud.exe"
+  if (Test-Path $hudExe) {
+    try { Start-Process -FilePath $hudExe -WorkingDirectory "D:\JarvisHub" } catch {}
+  }
+}
+
 $miOpen = $menu.Items.Add("⚡ JarvisHub 프로그램 열기")
 $miOpen.Add_Click({ Open-JarvisDesktopApp })
+
+$miBoot = $menu.Items.Add("🚀 자비스 부팅 시퀀스 실행")
+$miBoot.Add_Click({ Start-JarvisBootHud })
 
 $miRestart = $menu.Items.Add("🔄 서버 재시작")
 $miRestart.Add_Click({
@@ -231,5 +241,21 @@ $winTimer.Add_Tick({
   if (-not $script:exiting) { Write-ActiveWindowSnapshot }
 })
 $winTimer.Start()
+
+# Run cinematic JARVIS boot sequence once per Windows boot session
+try {
+  $bootId = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToString("yyyyMMddHHmmss")
+  $bootFlag = Join-Path $env:TEMP ("jarvis_boot_seq_" + $bootId + ".done")
+  if (-not (Test-Path $bootFlag)) {
+    New-Item -ItemType File -Path $bootFlag -Force | Out-Null
+    $script:bootTimer = New-Object System.Windows.Forms.Timer
+    $script:bootTimer.Interval = 2500
+    $script:bootTimer.Add_Tick({
+      try { $script:bootTimer.Stop(); $script:bootTimer.Dispose() } catch {}
+      if (-not $script:exiting) { Start-JarvisBootHud }
+    })
+    $script:bootTimer.Start()
+  }
+} catch {}
 
 [System.Windows.Forms.Application]::Run()

@@ -1059,6 +1059,52 @@ const server = http.createServer(async (req, res) => {
       return jsonResponse(res, 200, { ok: true, sent: true, item, preview: msg });
     }
 
+    if (pathname === '/api/boot-status' && req.method === 'GET') {
+      const cfg = loadAppConfig();
+      const totalMemGb = +(os.totalmem() / (1024 ** 3)).toFixed(1);
+      const usedMemGb = +((os.totalmem() - os.freemem()) / (1024 ** 3)).toFixed(1);
+      let diskFreeGb = 0;
+      try {
+        const targetDrive = fs.existsSync('D:\\') ? 'D:\\' : 'C:\\';
+        const st = fs.statfsSync(targetDrive);
+        diskFreeGb = Math.round((st.bavail * st.bsize) / (1024 ** 3));
+      } catch {}
+      const claudeCount = listClaudeSessions().filter(s => !s.isFork).length;
+      const nasOk = fs.existsSync('Z:\\');
+      const whisperOk = fs.existsSync(WHISPER_PY);
+      const hermesOk = fs.existsSync(HERMES_EXE);
+      const pendingCalls = scanCallActionsForReview(7).totalPendingCount || 0;
+      const activeTodos = getActiveTodos().length;
+      const todayStr = localDateStr();
+      const todayEvents = filterOutJarvisMirrorEvents(gcalStore.events || []).filter(ev => String(ev.date || '') === todayStr).length;
+      return jsonResponse(res, 200, {
+        ok: true,
+        ownerTitle: cfg.ownerTitle || '보스',
+        subtitle: cfg.orgSubtitle || '나만의 AI 비서',
+        whisper: whisperOk ? 'READY' : 'CLOUD',
+        hermes: hermesOk ? 'ONLINE' : 'STANDBY',
+        claudeLabel: claudeCount > 0 ? `${claudeCount} ACTIVE` : 'READY',
+        nas: nasOk ? 'CONNECTED' : 'STANDBY',
+        memUsedGb: usedMemGb,
+        memTotalGb: totalMemGb,
+        diskFreeGb,
+        pendingCalls,
+        activeTodos,
+        todayEvents,
+        hostLine: `${os.hostname()} · Windows 11 · JarvisHub v2.5`,
+      });
+    }
+
+    if (pathname === '/api/boot-sequence/trigger' && req.method === 'POST') {
+      const exePath = path.join(__dirname, 'JarvisBootHud.exe');
+      if (!fs.existsSync(exePath)) {
+        return jsonResponse(res, 404, { ok: false, error: 'JarvisBootHud.exe not found' });
+      }
+      const child = spawn(exePath, [], { cwd: __dirname, detached: true, stdio: 'ignore', windowsHide: false });
+      child.unref();
+      return jsonResponse(res, 200, { ok: true, launched: true });
+    }
+
     // API: Unified Jarvis Live Voice (Gemini 2.5 Flash Native Audio + ALL 8 PC Tools!)
     if (pathname === '/api/live/usage' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');

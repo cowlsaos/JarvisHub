@@ -3620,6 +3620,7 @@ function renderPulseData(p) {
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button id="pulseProactiveToggleBtn" class="${p.proactiveEnabled ? 'btn-ok' : ''}" style="padding:4px 9px;font-size:11.5px;">${proBtnLabel}</button>
+        <button id="pulseBootSeqBtn" style="padding:4px 9px;font-size:11.5px;">🚀 부팅 시퀀스</button>
         <button id="pulseTestBriefBtn" style="padding:4px 9px;font-size:11.5px;">🔔 내 앱 알림 테스트</button>
       </div>
     </div>
@@ -3638,6 +3639,11 @@ function renderPulseData(p) {
     if (viewCache.pulse) { viewCache.pulse.proactiveEnabled = d.enabled; viewCache.pulseSig = ''; }
     showToast(d.enabled ? '🔔 선제비서 (아침 브리핑·메일 감시·긴급할일 자체 알림) 켜짐' : '🔕 선제비서 꺼짐');
     if (viewCache.pulse) renderPulseData(viewCache.pulse);
+  });
+  strip.querySelector('#pulseBootSeqBtn').addEventListener('click', async () => {
+    const r = await fetch('/api/boot-sequence/trigger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const d = await r.json();
+    showToast(d.ok ? '🚀 PC 화면에 자비스 부팅 시퀀스를 실행했습니다!' : ('⚠️ 실행 실패: ' + (d.error || '')));
   });
   strip.querySelector('#pulseTestBriefBtn').addEventListener('click', async () => {
     showToast('🔔 JarvisHub 자체 알림 발송 중...');
