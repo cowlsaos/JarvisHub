@@ -1570,7 +1570,11 @@ window.onLatestCallDone = async (rawJson) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fileName: data.fileName, content: data.content }),
+      }).then(() => {
+        if (typeof syncCallReviewLiveBg === 'function') syncCallReviewLiveBg();
       }).catch(() => {});
+    } else {
+      setTimeout(() => { if (typeof syncCallReviewLiveBg === 'function') syncCallReviewLiveBg(); }, 400);
     }
     const doneStem = String(data.fileName || '').replace(/\.md$/i, '');
     const doneNorm = normCallStem(doneStem);
@@ -3415,7 +3419,7 @@ function renderCallReviewData(data) {
       </div>
     </div>
     <div style="color:var(--muted);margin-top:5px;line-height:1.45;">
-      월~금 <b>12:00 · 17:00</b>마다 통화에서 아직 등록하지 않은 항목만 자동 수집해 알립니다. <b>[✅ 할 일 추가]</b>나 <b>[✕ 안 해도 됨]</b>을 누르면 즉시 반영되고 목록에서 사라집니다.
+      통화 분석이 끝나면 미확인 항목이 <b>실시간으로 자동 누적</b>되며, 쌓여 있을 때만 <b>매시간 정각(09~19시)</b> 몇 건인지 가볍게 알려드립니다. <b>[✅ 할 일 추가]</b>나 <b>[✕ 안 해도 됨]</b>을 누르면 즉시 반영되고 목록에서 사라집니다.
     </div>`;
   toolResult.appendChild(hdrCard);
   hdrCard.querySelector('#testCallRevNotifBtn').addEventListener('click', async () => {
@@ -3435,7 +3439,7 @@ function renderCallReviewData(data) {
     const empty = document.createElement('div');
     empty.className = 'rev-empty-card';
     empty.style.cssText = 'background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:18px;text-align:center;color:var(--muted);font-size:13.5px;';
-    empty.innerHTML = '✨ 최근 7일 통화 중 아직 확인하지 않은 할 일이 없습니다!<br><span style="font-size:12px;">새 통화가 분석되면 평일 12시·17시에 미확인 항목만 이곳에 모입니다.</span>';
+    empty.innerHTML = '✨ 최근 7일 통화 중 아직 확인하지 않은 할 일이 없습니다!<br><span style="font-size:12px;">통화 분석이 끝나면 확인이 필요한 항목이 실시간으로 이곳에 쌓입니다.</span>';
     toolResult.appendChild(empty);
   };
 
@@ -3520,7 +3524,7 @@ function renderCallReviewData(data) {
       row.dataset.raw = it.raw;
       row.style.cssText = 'padding:8px 0;border-top:1px solid #1e293b;';
       const dueBadge = it.due ? `<span style="display:inline-block;background:rgba(251,191,36,0.18);color:#fbbf24;font-size:11px;padding:1px 6px;border-radius:6px;margin-right:6px;">~${escapeHtml(it.due)}</span>` : '';
-      let txt = it.raw.replace(/\[기한:[^\]]+\]/g, '').trim();
+      let txt = it.raw.replace(/\[기한:[^\]]+\]/g, '').replace(/`/g, '').trim();
       let siteBadge = '';
       const sm = txt.match(/^\[([^\]]+)\]\s*/);
       if (sm) {
@@ -4068,6 +4072,27 @@ window.onNativeAppResumed = () => {
     loadCallList({ silent: true });
   }
 };
+async function syncCallReviewLiveBg() {
+  if (document.hidden || callRevInFlight > 0) return;
+  try {
+    const r = await fetch('/api/call/review-pending');
+    const d = await r.json();
+    if (!d.ok || callRevInFlight > 0) return;
+    const sig = JSON.stringify(d);
+    const prevCnt = viewCache.callRev ? (viewCache.callRev.totalPendingCount || 0) : null;
+    viewCache.callRev = d;
+    updateCallRevTabBadge(d.totalPendingCount || 0);
+    if (document.getElementById('view-tools').classList.contains('active')) {
+      if (activeToolsSubTab === 'subCallRevBtn' && viewCache.callRevSig !== sig) {
+        viewCache.callRevSig = sig;
+        renderCallReviewData(d);
+      } else if (activeToolsSubTab === 'subReportBtn' && todoOpsInFlight === 0 && prevCnt !== null && prevCnt !== (d.totalPendingCount || 0)) {
+        loadDailyReport({ silent: true });
+      }
+    }
+  } catch {}
+}
+setInterval(syncCallReviewLiveBg, 8000);
 setInterval(() => {
   if (!document.hidden && document.getElementById('view-calls').classList.contains('active') && !callListPane.classList.contains('hidden')) {
     loadCallList({ silent: true });

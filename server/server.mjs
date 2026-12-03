@@ -82,10 +82,12 @@ const GCAL_CACHE_FILE = path.join(__dirname, 'gcal_cache.json');
 function invalidateCallScanCache() { globalThis.__callScanCache = null; }
 function getCallScanCache() {
   const now = Date.now();
-  if (globalThis.__callScanCache && now - globalThis.__callScanCache.ts < 20000) {
+  let dirMtime = 0;
+  try { dirMtime = fs.statSync(GDRIVE_CALL_TEXT_DIR).mtimeMs; } catch {}
+  if (globalThis.__callScanCache && globalThis.__callScanCache.dirMtime === dirMtime && now - globalThis.__callScanCache.ts < 15000) {
     return globalThis.__callScanCache;
   }
-  globalThis.__callScanCache = { ts: now, rev7: null, recent72_5: null };
+  globalThis.__callScanCache = { ts: now, dirMtime, rev7: null, recent72_5: null };
   return globalThis.__callScanCache;
 }
 function writeCallDecisions(obj) {
@@ -160,7 +162,7 @@ function appendChatHistory(item) {
   } catch {}
 }
 function readProactiveState() {
-  const def = { enabled: true, morningSentDate: '', noonCallReviewDate: '', eveningCallReviewDate: '', eveningSentDate: '', lastMailCheckAt: 0, lastSeenMailId: 0, notifiedCalls: [] };
+  const def = { enabled: true, morningSentDate: '', noonCallReviewDate: '', eveningCallReviewDate: '', lastCallReviewHourKey: '', eveningSentDate: '', lastMailCheckAt: 0, lastSeenMailId: 0, notifiedCalls: [] };
   try {
     if (!fs.existsSync(PROACTIVE_STATE_FILE)) return def;
     return { ...def, ...JSON.parse(fs.readFileSync(PROACTIVE_STATE_FILE, 'utf8') || '{}') };
@@ -527,7 +529,7 @@ function scanCallActionsForReview(days = 7) {
       .map(l => l.trim().replace(/\*\*/g, ''))
       .filter(l => l.startsWith('- '))
       .map(l => l.slice(2).trim());
-    const cleanBullets = sumBullets.filter(b => !b.startsWith('관련 현장/프로젝트:'));
+    const cleanBullets = sumBullets.filter(b => !b.startsWith('관련 현장/프로젝트:') && !/^통화\s*내용\s*:?$/.test(b));
     const summaryClean = (cleanBullets.length ? cleanBullets : sumBullets).slice(0, 2).join(' · ');
     totalPendingCount += pendingItems.length;
     pendingCalls.push({
@@ -1043,12 +1045,9 @@ const server = http.createServer(async (req, res) => {
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
       if (body.type === 'call_review') {
         const rev = scanCallActionsForReview(7);
-        const title = `📋 통화 할 일 결산 리포트 (미확인 ${rev.totalPendingCount}건)`;
-        const preview = rev.totalPendingCount > 0
-          ? buildCallReviewDigestBody(rev, '탭하여 [추가 / 안 해도 됨] 간단히 체크하세요!')
-          : '최근 7일 내 미확인 통화 할 일이 모두 정리되어 0건입니다!';
-        const item = enqueueAppNotification({ title, body: preview, tab: 'call_review' });
-        return jsonResponse(res, 200, { ok: true, sent: true, item, preview });
+        const notif = buildCallReviewCountReminder(rev);
+        const item = enqueueAppNotification({ title: notif.title, body: notif.body, tab: 'call_review' });
+        return jsonResponse(res, 200, { ok: true, sent: true, item, preview: notif.body });
       }
       const type = body.type === 'evening' ? 'evening' : 'morning';
       let msg = await buildProactiveBriefingText(type);
@@ -1886,6 +1885,8 @@ ${transcriptPart}`;
       }
 
       fs.writeFileSync(fullPath, finalContent, 'utf8');
+      invalidateCallScanCache();
+      globalThis.__callListFilesCache = null;
       return jsonResponse(res, 200, { ok: true, name: mdName, content: finalContent });
     }
 
@@ -2614,18 +2615,20 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
   }
 });
 
-// Shared formatter for 12:00 / 17:00 unreviewed call checklist digest notifications
-function buildCallReviewDigestBody(rev, footerText) {
-  const lines = rev.pendingCalls.slice(0, 4).map(c => {
-    const who = c.stem.replace(/^통화\s*/, '').replace(/_20\d{12,17}$/, '').replace(/_\d{6}_\d{6}$/, '').slice(0, 18);
-    return `• [${who}] ${c.items[0]?.raw || ''}`;
-  });
-  if (rev.totalPendingCount > lines.length) {
-    lines.push(`외 ${rev.totalPendingCount - lines.length}건 — ${footerText}`);
-  } else {
-    lines.push(footerText);
+// Lightweight hourly count-only reminder formatter for unreviewed call action items
+function buildCallReviewCountReminder(rev) {
+  const cnt = rev.totalPendingCount || 0;
+  const callCnt = (rev.pendingCalls || []).length;
+  if (cnt <= 0) {
+    return {
+      title: '📋 통화·할 일 결산 (0건)',
+      body: '현재 쌓여 있는 미확인 통화 결산 항목이 없습니다 (0건).',
+    };
   }
-  return lines.join('\n');
+  return {
+    title: `📋 통화·할 일 결산 (${cnt}건 대기)`,
+    body: `미확인 통화 결산 항목이 ${cnt}건(${callCnt}통화) 쌓여 있습니다. 시간 날 때 가볍게 확인하세요.`,
+  };
 }
 
 // Proactive Chief-of-Staff Background Loop (Morning + 12:00/17:00 Call Review + Pre-Leave Check + Mail Watcher)
@@ -2682,28 +2685,20 @@ async function runProactiveTick() {
         writeProactiveState(st);
       }
     }
-    // 2a. Weekday Noon Unreviewed Call Checklist Digest (12:00 ~ 12:20)
-    if (isWeekday && hm >= 12 * 60 && hm <= 12 * 60 + 20 && st.noonCallReviewDate !== todayStr) {
-      st.noonCallReviewDate = todayStr;
-      writeProactiveState(st);
+    // 2. Hourly lightweight pending-count reminder (09:00 ~ 19:00, only when items exist)
+    const hour = now.getHours();
+    const min = now.getMinutes();
+    const hourKey = `${todayStr}-${String(hour).padStart(2, '0')}`;
+    if (hour >= 9 && hour <= 19 && min <= 15 && st.lastCallReviewHourKey !== hourKey) {
       const rev = scanCallActionsForReview(7);
-      if (rev.totalPendingCount > 0) {
-        enqueueAppNotification({
-          title: `📋 12시 통화 할 일 결산 (미확인 ${rev.totalPendingCount}건)`,
-          body: buildCallReviewDigestBody(rev, '탭하여 [추가 / 안 해도 됨] 간단히 체크하세요!'),
-          tab: 'call_review',
-        });
-      }
-    }
-    // 2b. Weekday Afternoon Unreviewed Call Checklist Digest (17:00 ~ 17:20)
-    if (isWeekday && hm >= 17 * 60 && hm <= 17 * 60 + 20 && st.eveningCallReviewDate !== todayStr) {
-      st.eveningCallReviewDate = todayStr;
+      const hasTodayWeekendCall = !isWeekday && rev.pendingCalls.some(c => localDateStr(new Date(c.mtime)) === todayStr);
+      st.lastCallReviewHourKey = hourKey;
       writeProactiveState(st);
-      const rev = scanCallActionsForReview(7);
-      if (rev.totalPendingCount > 0) {
+      if (rev.totalPendingCount > 0 && (isWeekday || hasTodayWeekendCall)) {
+        const notif = buildCallReviewCountReminder(rev);
         enqueueAppNotification({
-          title: `📋 17시 퇴근 전 통화 결산 (미확인 ${rev.totalPendingCount}건)`,
-          body: buildCallReviewDigestBody(rev, '퇴근 전 탭하여 [추가 / 안 해도 됨] 간단히 정리하세요!'),
+          title: notif.title,
+          body: notif.body,
           tab: 'call_review',
         });
       }
