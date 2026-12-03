@@ -6,6 +6,7 @@ antigravity_bridge.json
 custom_glossary.json
 phone_calls_cache.json
 pending_remote_calls.json
+gcal_cache.json
 local.properties
 
 # Media & personal data

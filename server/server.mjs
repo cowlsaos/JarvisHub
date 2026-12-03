@@ -77,6 +77,16 @@ function readCallDecisions() {
   } catch {}
   return {};
 }
+const GCAL_CACHE_FILE = path.join(__dirname, 'gcal_cache.json');
+function invalidateCallScanCache() { globalThis.__callScanCache = null; }
+function getCallScanCache() {
+  const now = Date.now();
+  if (globalThis.__callScanCache && now - globalThis.__callScanCache.ts < 20000) {
+    return globalThis.__callScanCache;
+  }
+  globalThis.__callScanCache = { ts: now, rev7: null, recent72_5: null };
+  return globalThis.__callScanCache;
+}
 function writeCallDecisions(obj) {
   const txt = JSON.stringify(obj, null, 2);
   try { fs.writeFileSync(CALL_DECISIONS_FILE, txt, 'utf8'); } catch {}
@@ -84,6 +94,7 @@ function writeCallDecisions(obj) {
     fs.mkdirSync(path.dirname(GDRIVE_CALL_DECISIONS_FILE), { recursive: true });
     fs.writeFileSync(GDRIVE_CALL_DECISIONS_FILE, txt, 'utf8');
   } catch {}
+  invalidateCallScanCache();
 }
 function normActionKey(s) {
   return String(s || '')
@@ -181,13 +192,74 @@ function enqueueAppNotification({ title, body, tab = 'tools' }) {
   } catch {}
   return item;
 }
+let gcalStore = { ts: 0, events: [] };
+try {
+  if (fs.existsSync(GCAL_CACHE_FILE)) {
+    const loaded = JSON.parse(fs.readFileSync(GCAL_CACHE_FILE, 'utf8'));
+    if (loaded && Array.isArray(loaded.events)) gcalStore = loaded;
+  }
+} catch {}
+let gcalRefreshing = null;
+function refreshGCalWindowBg() {
+  if (gcalRefreshing) return gcalRefreshing;
+  const cfg = readBridgeConfig();
+  if (!cfg.appsScriptUrl) return Promise.resolve(gcalStore);
+  const now = Date.now();
+  const startIso = localDateStr(new Date(now - 40 * 86400000)) + 'T00:00:00+09:00';
+  const endIso = localDateStr(new Date(now + 80 * 86400000)) + 'T23:59:59+09:00';
+  const u = new URL(cfg.appsScriptUrl);
+  u.searchParams.set('action', 'calendar_events');
+  u.searchParams.set('token', cfg.appsScriptToken || '');
+  u.searchParams.set('start', startIso);
+  u.searchParams.set('end', endIso);
+  gcalRefreshing = fetch(u.toString(), { redirect: 'follow' })
+    .then(r => r.json())
+    .then(data => {
+      if (data && data.ok && Array.isArray(data.events)) {
+        gcalStore = { ts: Date.now(), events: data.events };
+        try { fs.writeFileSync(GCAL_CACHE_FILE, JSON.stringify(gcalStore), 'utf8'); } catch {}
+      }
+      return gcalStore;
+    })
+    .catch(() => gcalStore)
+    .finally(() => { gcalRefreshing = null; });
+  return gcalRefreshing;
+}
+function filterOutJarvisMirrorEvents(events) {
+  const existingNorms = getExistingTodoNormSet();
+  return (events || []).filter(ev => {
+    const rawTitle = String(ev?.title || '').trim();
+    if (!rawTitle) return false;
+    if (/^\[자비스\]/.test(rawTitle)) return false;
+    const cleanNorm = normActionKey(rawTitle);
+    if (cleanNorm && existingNorms.has(cleanNorm)) return false;
+    return true;
+  });
+}
 async function fetchCalendarEvents(startIso, endIso) {
   const cfg = readBridgeConfig();
   if (!cfg.appsScriptUrl) return { ok: false, events: [], error: 'No Apps Script URL' };
+  const startDate = startIso ? localDateStr(new Date(startIso)) : '';
+  const endDate = endIso ? localDateStr(new Date(endIso)) : '';
+  const now = Date.now();
+  const winMin = localDateStr(new Date(now - 38 * 86400000));
+  const winMax = localDateStr(new Date(now + 78 * 86400000));
+  const inRollingWindow = (!startDate || startDate >= winMin) && (!endDate || endDate <= winMax);
+  if (inRollingWindow) {
+    if (!gcalStore.ts) await refreshGCalWindowBg();
+    else if (now - gcalStore.ts > 60000) refreshGCalWindowBg();
+    const events = filterOutJarvisMirrorEvents(gcalStore.events).filter(ev => {
+      const d = String(ev.date || '');
+      if (startDate && d < startDate) return false;
+      if (endDate && d > endDate) return false;
+      return true;
+    });
+    return { ok: true, events };
+  }
   const cacheKey = `${startIso}|${endIso}`;
   globalThis.__calCache = globalThis.__calCache || new Map();
   const cached = globalThis.__calCache.get(cacheKey);
-  if (cached && Date.now() - cached.ts < 60000) return cached.data;
+  if (cached && now - cached.ts < 60000) return cached.data;
   try {
     const u = new URL(cfg.appsScriptUrl);
     u.searchParams.set('action', 'calendar_events');
@@ -195,7 +267,8 @@ async function fetchCalendarEvents(startIso, endIso) {
     if (startIso) u.searchParams.set('start', startIso);
     if (endIso) u.searchParams.set('end', endIso);
     const gRes = await fetch(u.toString(), { redirect: 'follow' });
-    const data = await gRes.json();
+    const rawData = await gRes.json();
+    const data = rawData && rawData.ok ? { ...rawData, events: filterOutJarvisMirrorEvents(rawData.events) } : rawData;
     if (data.ok) globalThis.__calCache.set(cacheKey, { ts: Date.now(), data });
     return data;
   } catch (e) {
@@ -392,6 +465,7 @@ function writeActiveTodos(activeItems) {
   fs.writeFileSync(GDRIVE_TODO_ACTIVE, md, 'utf8');
   fs.mkdirSync(path.dirname(OBSIDIAN_TODO), { recursive: true });
   fs.writeFileSync(OBSIDIAN_TODO, md, 'utf8');
+  invalidateCallScanCache();
   return sorted;
 }
 function appendDoneTodo(text) {
@@ -400,6 +474,7 @@ function appendDoneTodo(text) {
   const existing = fs.existsSync(GDRIVE_TODO_DONE) ? fs.readFileSync(GDRIVE_TODO_DONE, 'utf8') : '# 완료한 할 일 (JarvisHub)\n\n';
   const next = existing.trimEnd() + `\n- [x] ${text} *(완료: ${today})*\n`;
   fs.writeFileSync(GDRIVE_TODO_DONE, next, 'utf8');
+  invalidateCallScanCache();
 }
 function getExistingTodoNormSet() {
   const norms = new Set();
@@ -423,6 +498,10 @@ function getCallItemStatusMap(stem, md, existingNorms = getExistingTodoNormSet()
   return map;
 }
 function scanCallActionsForReview(days = 7) {
+  if (days === 7) {
+    const c = getCallScanCache();
+    if (c.rev7) return c.rev7;
+  }
   const pendingCalls = [];
   let totalPendingCount = 0;
   if (!fs.existsSync(GDRIVE_CALL_TEXT_DIR)) return { pendingCalls, totalPendingCount };
@@ -456,7 +535,9 @@ function scanCallActionsForReview(days = 7) {
       items: pendingItems.map(raw => ({ raw, key: normActionKey(raw), due: parseDueDate(raw) })),
     });
   }
-  return { pendingCalls, totalPendingCount };
+  const resObj = { pendingCalls, totalPendingCount };
+  if (days === 7) getCallScanCache().rev7 = resObj;
+  return resObj;
 }
 let reviewDecideChain = Promise.resolve();
 async function addItemsToTodosAndCalendar(items, source = '', rawItems = null, opts = {}) {
@@ -512,6 +593,7 @@ async function addItemsToTodosAndCalendar(items, source = '', rawItems = null, o
         }),
       }).then(r => r.json()).then(gJson => {
         if (globalThis.__calCache) globalThis.__calCache.clear();
+        refreshGCalWindowBg();
         return gJson.calendarCount || 0;
       }).catch(e => {
         console.error('[AppsScript Calendar Error]', e.message);
@@ -554,6 +636,10 @@ function extractTelosPriorities() {
   return block.split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith('- ')).map(l => l.slice(2).trim());
 }
 function readRecentCallsList(hours = 72, maxItems = 5) {
+  if (hours === 72 && maxItems === 5) {
+    const c = getCallScanCache();
+    if (c.recent72_5) return c.recent72_5;
+  }
   const list = [];
   if (!fs.existsSync(GDRIVE_CALL_TEXT_DIR)) return list;
   const cutoff = Date.now() - hours * 3600 * 1000;
@@ -575,6 +661,7 @@ function readRecentCallsList(hours = 72, maxItems = 5) {
       actions: actMatch ? actMatch[1].trim() : '',
     });
   }
+  if (hours === 72 && maxItems === 5) getCallScanCache().recent72_5 = list;
   return list;
 }
 function readRecentWindowsList(dateStr = localDateStr(), limit = 20) {
@@ -1249,7 +1336,10 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
       const rawItems = Array.isArray(body.rawItems) ? body.rawItems.map(s => String(s).trim()).filter(Boolean) : null;
       if (!items.length) return jsonResponse(res, 400, { error: '추가할 항목이 없습니다.' });
 
-      const result = await addItemsToTodosAndCalendar(items, source, rawItems);
+      const fast = Boolean(body.fast);
+      const result = await (reviewDecideChain = reviewDecideChain.catch(() => {}).then(() =>
+        addItemsToTodosAndCalendar(items, source, rawItems, { asyncCalendar: fast })
+      ));
       return jsonResponse(res, 200, { ok: true, added: result.added, calendarCount: result.calendarCount, path: GDRIVE_TODO_ACTIVE });
     }
 
@@ -1323,16 +1413,28 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
       } catch {}
     };
 
-    // API: Complete a To-Do item (remove from active Google Drive & Obsidian list -> move to 완료한일.md + delete from Google Calendar)
+    // API: Complete a To-Do item (remove from active Google Drive & Obsidian list -> move to 완료한일.md + delete from Google Calendar in bg)
     if (pathname === '/api/todos/complete' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)).toString('utf8'));
-      const idx = Number(body.idx);
-      const current = getActiveTodos();
-      if (idx >= 0 && idx < current.length) {
-        const [removed] = current.splice(idx, 1);
-        writeActiveTodos(current);
-        appendDoneTodo(removed.text);
-        await deleteGCalTodoEvent(removed.text, removed.due);
+      const removedItem = await (reviewDecideChain = reviewDecideChain.catch(() => {}).then(() => {
+        const current = getActiveTodos();
+        const targetText = String(body.text || '').trim();
+        let pos = targetText ? current.findIndex(x => x.text === targetText) : -1;
+        if (pos < 0 && targetText) {
+          const nk = normActionKey(targetText);
+          if (nk) pos = current.findIndex(x => normActionKey(x.text) === nk);
+        }
+        if (pos < 0 && Number.isInteger(Number(body.idx))) pos = Number(body.idx);
+        if (pos >= 0 && pos < current.length) {
+          const [removed] = current.splice(pos, 1);
+          writeActiveTodos(current);
+          appendDoneTodo(removed.text);
+          return removed;
+        }
+        return null;
+      }));
+      if (removedItem) {
+        deleteGCalTodoEvent(removedItem.text, removedItem.due).then(() => refreshGCalWindowBg()).catch(() => {});
       }
       return jsonResponse(res, 200, { ok: true });
     }
@@ -1342,56 +1444,68 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
       const body = JSON.parse((await readBody(req)).toString('utf8'));
       const rawText = String(body.text || '').trim();
       const text = rawText.replace(/\s*\*\(완료:[^)]+\)\*\s*$/, '').trim();
-      if (rawText && fs.existsSync(GDRIVE_TODO_DONE)) {
-        const doneLines = fs.readFileSync(GDRIVE_TODO_DONE, 'utf8').split(/\r?\n/);
-        let removedOne = false;
-        const kept = [];
-        for (let i = doneLines.length - 1; i >= 0; i--) {
-          if (!removedOne && doneLines[i].includes(rawText)) {
-            removedOne = true;
-            continue;
+      await (reviewDecideChain = reviewDecideChain.catch(() => {}).then(() => {
+        if (rawText && fs.existsSync(GDRIVE_TODO_DONE)) {
+          const doneLines = fs.readFileSync(GDRIVE_TODO_DONE, 'utf8').split(/\r?\n/);
+          let removedOne = false;
+          const kept = [];
+          for (let i = doneLines.length - 1; i >= 0; i--) {
+            if (!removedOne && doneLines[i].includes(rawText)) {
+              removedOne = true;
+              continue;
+            }
+            kept.push(doneLines[i]);
           }
-          kept.push(doneLines[i]);
+          kept.reverse();
+          fs.writeFileSync(GDRIVE_TODO_DONE, kept.join('\n'), 'utf8');
+          invalidateCallScanCache();
         }
-        kept.reverse();
-        fs.writeFileSync(GDRIVE_TODO_DONE, kept.join('\n'), 'utf8');
-      }
-      if (text) {
-        const current = getActiveTodos();
-        if (!current.some(x => x.text === text)) {
-          current.push({ done: false, text, due: parseDueDate(text) });
-          writeActiveTodos(current);
-          if (globalThis.__calCache) globalThis.__calCache.clear();
+        if (text) {
+          const current = getActiveTodos();
+          if (!current.some(x => x.text === text)) {
+            current.push({ done: false, text, due: parseDueDate(text) });
+            writeActiveTodos(current);
+            if (globalThis.__calCache) globalThis.__calCache.clear();
+          }
         }
-      }
+      }));
       return jsonResponse(res, 200, { ok: true });
     }
 
     // API: Permanently delete a To-Do item (active or done)
     if (pathname === '/api/todos/delete' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)).toString('utf8'));
-      if (body.list === 'done') {
-        const rawText = String(body.text || '').trim();
-        if (rawText && fs.existsSync(GDRIVE_TODO_DONE)) {
-          const doneLines = fs.readFileSync(GDRIVE_TODO_DONE, 'utf8').split(/\r?\n/);
-          let removedOne = false;
-          const kept = [];
-          for (let i = doneLines.length - 1; i >= 0; i--) {
-            if (!removedOne && doneLines[i].includes(rawText)) { removedOne = true; continue; }
-            kept.push(doneLines[i]);
+      const delTarget = await (reviewDecideChain = reviewDecideChain.catch(() => {}).then(() => {
+        if (body.list === 'done') {
+          const rawText = String(body.text || '').trim();
+          if (rawText && fs.existsSync(GDRIVE_TODO_DONE)) {
+            const doneLines = fs.readFileSync(GDRIVE_TODO_DONE, 'utf8').split(/\r?\n/);
+            let removedOne = false;
+            const kept = [];
+            for (let i = doneLines.length - 1; i >= 0; i--) {
+              if (!removedOne && doneLines[i].includes(rawText)) { removedOne = true; continue; }
+              kept.push(doneLines[i]);
+            }
+            kept.reverse();
+            fs.writeFileSync(GDRIVE_TODO_DONE, kept.join('\n'), 'utf8');
+            invalidateCallScanCache();
+            return { text: rawText, due: parseDueDate(rawText) };
           }
-          kept.reverse();
-          fs.writeFileSync(GDRIVE_TODO_DONE, kept.join('\n'), 'utf8');
-          await deleteGCalTodoEvent(rawText, parseDueDate(rawText));
+        } else {
+          const current = getActiveTodos();
+          const targetText = String(body.text || '').trim();
+          let pos = targetText ? current.findIndex(x => x.text === targetText) : -1;
+          if (pos < 0 && Number.isInteger(Number(body.idx))) pos = Number(body.idx);
+          if (pos >= 0 && pos < current.length) {
+            const [removed] = current.splice(pos, 1);
+            writeActiveTodos(current);
+            return { text: removed.text, due: removed.due };
+          }
         }
-      } else {
-        const idx = Number(body.idx);
-        const current = getActiveTodos();
-        if (idx >= 0 && idx < current.length) {
-          const [removed] = current.splice(idx, 1);
-          writeActiveTodos(current);
-          await deleteGCalTodoEvent(removed.text, removed.due);
-        }
+        return null;
+      }));
+      if (delTarget) {
+        deleteGCalTodoEvent(delTarget.text, delTarget.due).then(() => refreshGCalWindowBg()).catch(() => {});
       }
       return jsonResponse(res, 200, { ok: true });
     }
@@ -2310,6 +2424,8 @@ async function runProactiveTick() {
 server.listen(PORT, HOST, () => {
   console.log(`JarvisHub running on http://${HOST}:${PORT}`);
   console.log(`Whisper Python: ${WHISPER_PY}`);
+  setTimeout(() => refreshGCalWindowBg(), 800);
+  setInterval(() => refreshGCalWindowBg(), 180000);
   setTimeout(runProactiveTick, 10000);
   setInterval(runProactiveTick, 60000);
 });
