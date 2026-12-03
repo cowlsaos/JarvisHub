@@ -113,6 +113,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         requestRuntimePermissions()
 
+        try {
+            val pmBat = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val prefsBat = getSharedPreferences("jarvis_prefs", MODE_PRIVATE)
+            if (pmBat != null && !pmBat.isIgnoringBatteryOptimizations(packageName) && !prefsBat.getBoolean("askedBatteryOpt", false)) {
+                prefsBat.edit().putBoolean("askedBatteryOpt", true).apply()
+                startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            }
+        } catch (_: Exception) {}
+
         // Wrap WebView inside a FrameLayout so Android 15 system bar & IME insets physically constrain WebView bounds
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
@@ -685,25 +694,32 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         if (markdown.isBlank()) throw RuntimeException("폰 직접 Gemini 오류: $lastErr")
 
-        // Save .md directly to PC server (<0.2s) AND archive to Google Drive via Apps Script asynchronously
+        // Save directly to PC server (<0.5s, beats Google Drive sync lag!) OR fallback to Apps Script when PC is OFF
         val scriptUrl = prefs.getString("appsScriptUrl", "") ?: ""
         val scriptToken = prefs.getString("appsScriptToken", "jarvis-jarvishub") ?: "jarvis-jarvishub"
         val mdFileName = callName.substringBeforeLast('.') + ".md"
+        CallEndReceiver.markCallAnalyzed(prefs, callName)
         thread {
+            var savedOnPc = false
             try {
                 val pConn = (URL(SAVE_MD_URL).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     doOutput = true
-                    connectTimeout = 4000
-                    readTimeout = 8000
+                    connectTimeout = 5000
+                    readTimeout = 20000
                     setRequestProperty("Content-Type", "application/json")
                 }
-                val pPayload = JSONObject().put("fileName", mdFileName).put("content", markdown)
+                val pPayload = JSONObject()
+                    .put("fileName", mdFileName)
+                    .put("content", markdown)
+                    .put("audioName", callName)
+                    .put("audioBase64", b64)
                 pConn.outputStream.use { it.write(pPayload.toString().toByteArray(Charsets.UTF_8)) }
-                pConn.responseCode
+                val pcCode = pConn.responseCode
                 pConn.disconnect()
+                savedOnPc = pcCode in 200..299
             } catch (_: Exception) {}
-            if (scriptUrl.isNotBlank()) {
+            if (!savedOnPc && scriptUrl.isNotBlank()) {
                 try {
                     val sConn = (URL(scriptUrl).openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
@@ -867,7 +883,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         fun isNativeApp(): Boolean = true
 
         @JavascriptInterface
-        fun getAppVersion(): String = "2.4.0"
+        fun getAppVersion(): String = "2.5.0"
+
+        @JavascriptInterface
+        fun getAutoAnalyzeCalls(): Boolean =
+            getSharedPreferences("jarvis_prefs", MODE_PRIVATE).getBoolean("autoAnalyzeCalls", true)
+
+        @JavascriptInterface
+        fun setAutoAnalyzeCalls(enabled: Boolean) {
+            getSharedPreferences("jarvis_prefs", MODE_PRIVATE).edit().putBoolean("autoAnalyzeCalls", enabled).apply()
+        }
 
         @JavascriptInterface
         fun getAudioRouteKind(): String = detectAudioRouteKind()

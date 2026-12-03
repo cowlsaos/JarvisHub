@@ -1771,15 +1771,28 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
     }
 
     // API: List saved call transcripts on Google Drive (+ cached phone call timeline)
-    // API: Save analyzed call transcript immediately from phone (beats Google Drive sync lag!)
+    // API: Save analyzed call transcript (+ optional audio) immediately from phone (beats Google Drive sync lag!)
     if (pathname === '/api/call/save-md' && req.method === 'POST') {
-      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      const body = JSON.parse((await readBody(req, 35 * 1024 * 1024)).toString('utf8') || '{}');
       const rawName = path.basename(String(body.fileName || '').trim());
       const content = String(body.content || '');
       if (!rawName || !content) return jsonResponse(res, 400, { ok: false, error: 'fileName/content 누락' });
       const mdName = rawName.endsWith('.md') ? rawName : `${rawName}.md`;
       fs.mkdirSync(GDRIVE_CALL_TEXT_DIR, { recursive: true });
       fs.writeFileSync(path.join(GDRIVE_CALL_TEXT_DIR, mdName), content, 'utf8');
+      if (body.audioName && body.audioBase64) {
+        try {
+          const audioBaseName = path.basename(String(body.audioName).trim());
+          if (audioBaseName) {
+            fs.mkdirSync(GDRIVE_CALL_AUDIO_DIR, { recursive: true });
+            const audioDest = path.join(GDRIVE_CALL_AUDIO_DIR, audioBaseName);
+            if (!fs.existsSync(audioDest)) {
+              const cleanB64 = String(body.audioBase64).replace(/^data:[^;]+;base64,/, '');
+              if (cleanB64) fs.writeFileSync(audioDest, Buffer.from(cleanB64, 'base64'));
+            }
+          }
+        } catch {}
+      }
       invalidateCallScanCache();
       globalThis.__callListFilesCache = null;
       return jsonResponse(res, 200, { ok: true, fileName: mdName });
@@ -1805,7 +1818,7 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
         files = globalThis.__callListFilesCache.files;
       } else {
         files = fs.readdirSync(GDRIVE_CALL_TEXT_DIR)
-          .filter(f => f.endsWith('.md') || f.endsWith('.txt'))
+          .filter(f => (f.endsWith('.md') || f.endsWith('.txt')) && !/ \(\d+\)\.(md|txt)$/i.test(f))
           .map(f => {
             const st = fs.statSync(path.join(GDRIVE_CALL_TEXT_DIR, f));
             return { name: f, size: st.size, mtime: st.mtimeMs };
@@ -2575,7 +2588,7 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
       }
       res.writeHead(200, {
         'Content-Type': 'application/vnd.android.package-archive',
-        'Content-Disposition': 'attachment; filename="JarvisHub-v2.4.0.apk"',
+        'Content-Disposition': 'attachment; filename="JarvisHub-v2.5.0.apk"',
         'Content-Length': fs.statSync(apkPath).size,
         'Cache-Control': 'no-store',
       });

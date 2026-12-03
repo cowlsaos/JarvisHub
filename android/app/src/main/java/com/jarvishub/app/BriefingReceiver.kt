@@ -111,6 +111,12 @@ class BriefingReceiver : BroadcastReceiver() {
                 }
                 conn.disconnect()
             } catch (_: Exception) {}
+            try {
+                val p2 = context.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
+                if (p2.getBoolean("autoAnalyzeCalls", true) && CallEndReceiver.findRecentUnanalyzedRecordings(context, 21600L, 1).isNotEmpty()) {
+                    CallAnalyzeService.enqueue(context, 500L)
+                }
+            } catch (_: Exception) {}
         }
 
         fun postJarvisNotification(context: Context, title: String, body: String, tab: String = "tools", notifId: Int = 2010) {
