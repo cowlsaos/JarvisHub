@@ -2001,7 +2001,7 @@ ${transcriptPart}`;
         vidProc.on('exit', () => { if (globalThis.__nativeRec) globalThis.__nativeRec.vidActive = false; });
       }
 
-      globalThis.__nativeRec = {
+      const recState = {
         recording: true,
         startedAt: Date.now(),
         title: titleRaw,
@@ -2015,7 +2015,45 @@ ${transcriptPart}`;
         vidProc,
         vidActive,
         withVideo,
+        lastSysSoundAt: Date.now(),
+        lastSpkCount: 0,
+        silentWarnSentAt: 0,
+        silentWarning: false,
+        watchTimer: null,
       };
+      recState.watchTimer = setInterval(() => {
+        try {
+          if (!recState.recording) return;
+          let lvls = {};
+          const lp = path.join(recState.folder, 'levels.json');
+          if (fs.existsSync(lp)) lvls = JSON.parse(fs.readFileSync(lp, 'utf8').replace(/^\uFEFF/, '') || '{}');
+          const sysVal = Number(lvls.sys || 0);
+          if (sysVal >= 2) {
+            recState.lastSysSoundAt = Date.now();
+            recState.silentWarning = false;
+          }
+          let spkLines = 0;
+          if (fs.existsSync(recState.spkFile)) {
+            const spkTxt = fs.readFileSync(recState.spkFile, 'utf8');
+            spkLines = (spkTxt.match(/^\[\d{2}:\d{2}\]\s+.+발언/gm) || []).length;
+          }
+          if (sysVal >= 2) {
+            recState.lastSpkCount = spkLines;
+          } else if (spkLines > recState.lastSpkCount && (Date.now() - recState.lastSysSoundAt) > 25000) {
+            recState.silentWarning = true;
+            recState.lastSpkCount = spkLines;
+            if (Date.now() - recState.silentWarnSentAt > 180000) {
+              recState.silentWarnSentAt = Date.now();
+              enqueueAppNotification({
+                title: '⚠️ 줌 회의 상대방 소리 미감지 경고!',
+                body: 'Zoom에서 발언자가 감지되었으나 25초 이상 PC 소리가 0입니다. 음소거/출력 장치를 확인해 주세요!',
+                tab: 'calls',
+              });
+            }
+          }
+        } catch {}
+      }, 4000);
+      globalThis.__nativeRec = recState;
       return jsonResponse(res, 200, { ok: true, folder, withVideo });
     }
 
@@ -2025,13 +2063,14 @@ ${transcriptPart}`;
       let lvls = { sys: 0, mic: 0, sysStatus: 'starting', micStatus: 'starting' };
       try {
         const lp = path.join(r.folder, 'levels.json');
-        if (fs.existsSync(lp)) lvls = JSON.parse(fs.readFileSync(lp, 'utf8'));
+        if (fs.existsSync(lp)) lvls = JSON.parse(fs.readFileSync(lp, 'utf8').replace(/^\uFEFF/, ''));
       } catch {}
       return jsonResponse(res, 200, {
         ok: true,
         recording: true,
         elapsedSec: Math.floor((Date.now() - r.startedAt) / 1000),
         videoActive: Boolean(r.vidActive),
+        silentWarning: Boolean(r.silentWarning),
         folder: r.folder,
         ...lvls,
       });
@@ -2044,6 +2083,7 @@ ${transcriptPart}`;
       const participants = String(body.participants || '').trim();
       const userNotes = String(body.notes || '').trim();
       r.recording = false;
+      if (r.watchTimer) { clearInterval(r.watchTimer); r.watchTimer = null; }
 
       // 1. Signal clean stop to WASAPI & ffmpeg & speaker watcher
       try { fs.writeFileSync(r.stopFlag, 'stop', 'utf8'); } catch {}
@@ -2093,9 +2133,13 @@ ${transcriptPart}`;
         ]);
       }
 
+      const audioEventsFile = path.join(r.folder, 'audio_events.log');
+      let audioLog = '';
+      try { if (fs.existsSync(audioEventsFile)) audioLog = fs.readFileSync(audioEventsFile, 'utf8').replace(/^\uFEFF/, '').trim(); } catch {}
+
       // Clean temp files once final audio is safely written
       if (hasAudio) {
-        for (const tmp of [sysWav, commWav, micWav, path.join(r.folder, 'levels.json'), r.stopFlag]) {
+        for (const tmp of [sysWav, commWav, micWav, path.join(r.folder, 'levels.json'), audioEventsFile, r.stopFlag]) {
           try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
         }
         if (hasVideo) { try { fs.unlinkSync(r.rawVid); } catch {} }
@@ -2113,6 +2157,7 @@ ${transcriptPart}`;
         participants ? `- 참석자: ${participants}` : '',
         userNotes ? `\n## 회의 중 메모\n${userNotes}` : '',
         speakerLog ? `\n## Zoom 활성 마이크 발언자 로그\n${speakerLog}` : '',
+        audioLog ? `\n## 오디오 장치 자동 추적 로그\n${audioLog}` : '',
       ].filter(Boolean).join('\n');
       fs.writeFileSync(path.join(r.folder, 'info.md'), meta + '\n', 'utf8');
       globalThis.__nativeRec = null;
