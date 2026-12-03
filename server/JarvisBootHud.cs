@@ -33,29 +33,39 @@ namespace JarvisBootHud
 
     public class TelemetryMod
     {
-        public string Code;
         public string Name;
         public Func<BootStatusData, string> BadgeFn;
         public Func<BootStatusData, double> RatioFn;
-        public Func<BootStatusData, Color> AccentFn;
+        public bool IsGold;
 
-        public TelemetryMod(string code, string name, Func<BootStatusData, string> badgeFn, Func<BootStatusData, double> ratioFn, Func<BootStatusData, Color> accentFn)
+        public TelemetryMod(string name, Func<BootStatusData, string> badgeFn, Func<BootStatusData, double> ratioFn, bool isGold)
         {
-            Code = code;
             Name = name;
             BadgeFn = badgeFn;
             RatioFn = ratioFn;
-            AccentFn = accentFn;
+            IsGold = isGold;
         }
+    }
+
+    public class SparkParticle
+    {
+        public double Angle0;
+        public double RadiusNorm;
+        public double Speed;
+        public double Size;
+        public bool IsGold;
     }
 
     public class HudCanvas : FrameworkElement
     {
-        private const double T_LOCK = 2.20;
-        private const double T_DOCK_START = 6.85;
-        private const double T_DOCK_END = 7.65;
-        private const double T_FADE_START = 10.60;
-        private const double T_EXIT = 11.45;
+        private const double T_BEAM_START = 0.08;
+        private const double T_BEAM_CROSS = 0.54;
+        private const double T_BIRTH = 0.30;
+        private const double T_WINGS = 0.62;
+        private const double T_DOCK_START = 7.90;
+        private const double T_DOCK_END = 8.70;
+        private const double T_FADE_START = 11.40;
+        private const double T_EXIT = 12.20;
 
         private readonly Stopwatch _sw = new Stopwatch();
         private readonly SoundPlayer _player;
@@ -72,12 +82,16 @@ namespace JarvisBootHud
         private bool _closingStarted = false;
         private Rect _pillRect = Rect.Empty;
         private readonly TelemetryMod[] _mods;
+        private readonly SparkParticle[] _sparks;
 
-        // Palette: Electric Cyan, Indigo Plasma, Stark Gold, Emerald Lock
+        // Singularity Horizon + Golden-Cyan Cockpit Palette
+        private static readonly Color ColVoid = Color.FromRgb(1, 3, 8);
         private static readonly Color ColCyan = Color.FromRgb(56, 189, 248);
         private static readonly Color ColCyanBright = Color.FromRgb(165, 243, 252);
-        private static readonly Color ColIndigo = Color.FromRgb(129, 140, 248);
+        private static readonly Color ColElectric = Color.FromRgb(0, 229, 255);
         private static readonly Color ColGold = Color.FromRgb(251, 191, 36);
+        private static readonly Color ColGoldSoft = Color.FromRgb(253, 230, 138);
+        private static readonly Color ColIndigo = Color.FromRgb(129, 140, 248);
         private static readonly Color ColEmerald = Color.FromRgb(52, 211, 153);
         private static readonly Color ColSlateText = Color.FromRgb(226, 232, 240);
         private static readonly Color ColMuted = Color.FromRgb(148, 163, 184);
@@ -88,43 +102,25 @@ namespace JarvisBootHud
             _voiceEnv = voiceEnv ?? new float[0];
             _mods = new TelemetryMod[]
             {
-                new TelemetryMod(
-                    "MOD-01", "GEMINI LIVE · VOICE",
-                    delegate(BootStatusData s) { return "ONLINE"; },
-                    delegate(BootStatusData s) { return 1.0; },
-                    delegate(BootStatusData s) { return ColCyan; }
-                ),
-                new TelemetryMod(
-                    "MOD-02", "WHISPER STT · VISION",
-                    delegate(BootStatusData s) { return s.Whisper; },
-                    delegate(BootStatusData s) { return 1.0; },
-                    delegate(BootStatusData s) { return ColEmerald; }
-                ),
-                new TelemetryMod(
-                    "MOD-03", "HERMES AI ENGINE",
-                    delegate(BootStatusData s) { return s.Hermes; },
-                    delegate(BootStatusData s) { return 1.0; },
-                    delegate(BootStatusData s) { return ColIndigo; }
-                ),
-                new TelemetryMod(
-                    "MOD-04", "CLAUDE PEER MESH",
-                    delegate(BootStatusData s) { return s.ClaudeLabel; },
-                    delegate(BootStatusData s) { return 0.94; },
-                    delegate(BootStatusData s) { return ColCyanBright; }
-                ),
-                new TelemetryMod(
-                    "MOD-05", "NETWORK DRIVE VAULT",
-                    delegate(BootStatusData s) { return s.Nas; },
-                    delegate(BootStatusData s) { return s.Nas == "CONNECTED" ? 1.0 : 0.45; },
-                    delegate(BootStatusData s) { return s.Nas == "CONNECTED" ? ColEmerald : ColGold; }
-                ),
-                new TelemetryMod(
-                    "MOD-06", "HOST MEMORY · DISK",
-                    delegate(BootStatusData s) { return string.Format(CultureInfo.InvariantCulture, "{0:0.0}/{1:0.0}G · {2}G", s.MemUsedGb, s.MemTotalGb, s.DiskFreeGb); },
-                    delegate(BootStatusData s) { return s.MemTotalGb > 0 ? Clamp01(s.MemUsedGb / s.MemTotalGb) : 0.5; },
-                    delegate(BootStatusData s) { return ColGold; }
-                )
+                new TelemetryMod("GEMINI LIVE", delegate(BootStatusData s) { return "ONLINE"; }, delegate(BootStatusData s) { return 1.0; }, false),
+                new TelemetryMod("WHISPER STT", delegate(BootStatusData s) { return s.Whisper; }, delegate(BootStatusData s) { return 0.96; }, true),
+                new TelemetryMod("HERMES CORE", delegate(BootStatusData s) { return s.Hermes; }, delegate(BootStatusData s) { return 1.0; }, false),
+                new TelemetryMod("CLAUDE MESH", delegate(BootStatusData s) { return s.ClaudeLabel; }, delegate(BootStatusData s) { return 0.94; }, false),
+                new TelemetryMod("NETWORK NAS (Z:)", delegate(BootStatusData s) { return s.Nas; }, delegate(BootStatusData s) { return s.Nas == "CONNECTED" ? 1.0 : 0.45; }, true)
             };
+
+            Random rng = new Random(20261203);
+            _sparks = new SparkParticle[55];
+            for (int i = 0; i < _sparks.Length; i++)
+            {
+                SparkParticle sp = new SparkParticle();
+                sp.Angle0 = rng.NextDouble() * Math.PI * 2.0;
+                sp.RadiusNorm = 0.56 + rng.NextDouble() * 0.92;
+                sp.Speed = 1.6 + rng.NextDouble() * 3.1;
+                sp.Size = 1.0 + rng.NextDouble() * 2.1;
+                sp.IsGold = (i % 3 != 0);
+                _sparks[i] = sp;
+            }
 
             if (!string.IsNullOrEmpty(wavPath) && File.Exists(wavPath))
             {
@@ -251,6 +247,12 @@ namespace JarvisBootHud
             return 1.0 - u * u * u;
         }
 
+        private static double EaseOutQuart(double t)
+        {
+            double u = 1.0 - Clamp01(t);
+            return 1.0 - u * u * u * u;
+        }
+
         private static double EaseInOutCubic(double t)
         {
             double x = Clamp01(t);
@@ -322,69 +324,12 @@ namespace JarvisBootHud
             double t = ElapsedSeconds;
             BootStatusData st = _status;
 
-            double bgFadeIn = EaseOutCubic(t / 0.40);
+            double bgFadeIn = EaseOutCubic(t / 0.25);
             double dockProgress = t <= T_DOCK_START ? 0.0 : EaseInOutCubic((t - T_DOCK_START) / (T_DOCK_END - T_DOCK_START));
             double fullAlpha = bgFadeIn * (1.0 - dockProgress);
             double pillAlpha = dockProgress * (t >= T_FADE_START ? (1.0 - Clamp01((t - T_FADE_START) / (T_EXIT - T_FADE_START))) : 1.0);
+            float env = GetEnvelopeAt(t);
 
-            // Obsidian tactical visor backdrop + subtle blueprint grid + initial vertical laser scan sweep
-            byte backdropAlpha = ScaleAlpha(206, fullAlpha);
-            if (backdropAlpha > 0)
-            {
-                SolidColorBrush dimBrush = new SolidColorBrush(Color.FromArgb(backdropAlpha, 4, 8, 18));
-                dimBrush.Freeze();
-                dc.DrawRectangle(dimBrush, null, new Rect(0, 0, w, h));
-
-                RadialGradientBrush coreAura = new RadialGradientBrush(
-                    Color.FromArgb(ScaleAlpha(76, fullAlpha), 30, 58, 138),
-                    Color.FromArgb(0, 4, 8, 18)
-                );
-                coreAura.GradientOrigin = new Point(0.5, 0.42);
-                coreAura.Center = new Point(0.5, 0.42);
-                coreAura.RadiusX = 0.48;
-                coreAura.RadiusY = 0.48;
-                coreAura.Freeze();
-                dc.DrawRectangle(coreAura, null, new Rect(0, 0, w, h));
-
-                // Tactical 64px HUD coordinate grid
-                Pen gridPen = new Pen(new SolidColorBrush(Color.FromArgb(ScaleAlpha(15, fullAlpha), 56, 189, 248)), 1.0);
-                gridPen.Freeze();
-                for (double gx = 64.0; gx < w; gx += 64.0)
-                {
-                    dc.DrawLine(gridPen, new Point(gx, 0), new Point(gx, h));
-                }
-                for (double gy = 64.0; gy < h; gy += 64.0)
-                {
-                    dc.DrawLine(gridPen, new Point(0, gy), new Point(w, gy));
-                }
-
-                // Vertical laser scan sweep (0.0s .. 1.15s)
-                if (t <= 1.15)
-                {
-                    double scanNorm = EaseInOutCubic(t / 1.15);
-                    double scanY = h * scanNorm;
-                    double scanAlpha = fullAlpha * Math.Sin(Math.PI * Clamp01(t / 1.15));
-                    LinearGradientBrush scanTrail = new LinearGradientBrush(
-                        Color.FromArgb(0, 56, 189, 248),
-                        Color.FromArgb(ScaleAlpha(55, scanAlpha), 56, 189, 248),
-                        new Point(0, 0),
-                        new Point(0, 1)
-                    );
-                    scanTrail.Freeze();
-                    double trailTop = Math.Max(0.0, scanY - 70.0);
-                    dc.DrawRectangle(scanTrail, null, new Rect(0, trailTop, w, scanY - trailTop));
-
-                    Pen laserPen = new Pen(new SolidColorBrush(Color.FromArgb(ScaleAlpha(210, scanAlpha), 165, 243, 252)), 1.6);
-                    laserPen.Freeze();
-                    dc.DrawLine(laserPen, new Point(0, scanY), new Point(w, scanY));
-                }
-
-                DrawVisorFrame(dc, w, h, t, fullAlpha);
-                DrawLeftTelemetryWing(dc, h, t, fullAlpha, st);
-                DrawRightMissionWing(dc, w, h, t, fullAlpha, st);
-            }
-
-            // Target geometry interpolating from Centerpiece into Bottom-Right Chamfered Tactical Pill
             Rect work = SystemParameters.WorkArea;
             double pillW = 368.0;
             double pillH = 68.0;
@@ -393,10 +338,10 @@ namespace JarvisBootHud
             _pillRect = new Rect(pillX, pillY, pillW, pillH);
 
             double startCx = w * 0.5;
-            double startCy = h * 0.41;
-            double startRadius = Math.Min(w, h) * 0.165;
-            if (startRadius < 130.0) startRadius = 130.0;
-            if (startRadius > 190.0) startRadius = 190.0;
+            double startCy = h * 0.43;
+            double startRadius = Math.Min(w, h) * 0.17;
+            if (startRadius < 132.0) startRadius = 132.0;
+            if (startRadius > 192.0) startRadius = 192.0;
 
             double endCx = pillX + pillW - 36.0;
             double endCy = pillY + pillH * 0.5;
@@ -407,425 +352,564 @@ namespace JarvisBootHud
             double curRadius = startRadius + (endRadius - startRadius) * dockProgress;
             double coreAlpha = bgFadeIn * (t >= T_FADE_START ? (1.0 - Clamp01((t - T_FADE_START) / (T_EXIT - T_FADE_START))) : 1.0);
 
+            // 1. Translucent obsidian desktop dim + subtle aerospace reticles
+            byte backdropAlpha = ScaleAlpha(206, fullAlpha);
+            if (backdropAlpha > 0)
+            {
+                SolidColorBrush dimBrush = new SolidColorBrush(Color.FromArgb(backdropAlpha, 3, 7, 15));
+                dimBrush.Freeze();
+                dc.DrawRectangle(dimBrush, null, new Rect(0, 0, w, h));
+
+                RadialGradientBrush aura = new RadialGradientBrush(
+                    Color.FromArgb(ScaleAlpha(58, fullAlpha), 14, 116, 144),
+                    Color.FromArgb(0, 3, 7, 15)
+                );
+                aura.GradientOrigin = new Point(0.5, 0.43);
+                aura.Center = new Point(0.5, 0.43);
+                aura.RadiusX = 0.5;
+                aura.RadiusY = 0.5;
+                aura.Freeze();
+                dc.DrawRectangle(aura, null, new Rect(0, 0, w, h));
+
+                if (t >= T_WINGS)
+                {
+                    DrawAerospaceReticles(dc, w, h, startCx, startCy, startRadius, t, fullAlpha);
+                }
+            }
+
+            // 2. Act 1: Left-to-Right Ignition Beam (0.08s .. 1.15s) across startCy
+            if (fullAlpha > 0.01 && t >= T_BEAM_START && t <= 1.25)
+            {
+                DrawIgnitionSweepBeam(dc, w, startCx, startCy, startRadius, t, fullAlpha);
+            }
+
+            // 3. Docked Pill Background (Phase 3/4)
             if (pillAlpha > 0.01)
             {
                 DrawDockedTacticalPill(dc, _pillRect, pillAlpha, st);
             }
 
-            if (coreAlpha > 0.01)
+            // 4. Act 2: Singularity Event Horizon Core (rip open at t = 0.30s directly from beam)
+            if (t >= T_BIRTH && coreAlpha > 0.01)
             {
-                DrawGyroHexCore(dc, curCx, curCy, curRadius, t, coreAlpha, dockProgress);
+                DrawSingularityCore(dc, curCx, curCy, curRadius, t, coreAlpha, dockProgress, env);
             }
 
-            if (fullAlpha > 0.01)
+            // 5. Act 3: Unfolding Golden-Spined Side Telemetry Wings + Center Commandplate
+            if (fullAlpha > 0.01 && t >= T_WINGS)
             {
-                DrawCenterCommandplate(dc, startCx, startCy + startRadius + 30.0, t, fullAlpha, st);
+                DrawUnfoldingWings(dc, w, h, startCx, startCy, startRadius, t, fullAlpha, st, env);
+                DrawCenterCommandplate(dc, startCx, startCy + startRadius + 24.0, t, fullAlpha, st, env);
             }
         }
 
-        private void DrawVisorFrame(DrawingContext dc, double w, double h, double t, double alpha)
+        private void DrawIgnitionSweepBeam(DrawingContext dc, double w, double cx, double cy, double r, double t, double fullAlpha)
         {
-            double m = 32.0;
-            double arm = 38.0;
-            double a = alpha * EaseOutCubic(t / 0.45);
-            Pen cyanBracket = new Pen(new SolidColorBrush(WithAlpha(ColCyan, 185, a)), 1.6);
-            cyanBracket.Freeze();
-            Pen goldBracket = new Pen(new SolidColorBrush(WithAlpha(ColGold, 220, a)), 2.2);
-            goldBracket.Freeze();
+            double shootP = EaseOutQuart((t - T_BEAM_START) / (T_BEAM_CROSS - T_BEAM_START));
+            double headX = w * shootP;
+            double contractP = t <= T_BEAM_CROSS ? 0.0 : EaseInOutCubic((t - T_BEAM_CROSS) / 0.58);
+            double x1 = (cx - r * 2.35) * contractP;
+            double x2 = headX - (headX - (cx + r * 2.35)) * contractP;
+            double beamAlpha = fullAlpha * (t <= 0.90 ? 1.0 : (1.0 - Clamp01((t - 0.90) / 0.35)));
+            if (x2 <= x1 || beamAlpha <= 0.01) return;
 
-            // Top-Left
-            dc.DrawLine(cyanBracket, new Point(m, m + arm), new Point(m, m + 8));
-            dc.DrawLine(cyanBracket, new Point(m, m + 8), new Point(m + 8, m));
-            dc.DrawLine(cyanBracket, new Point(m + 8, m), new Point(m + arm, m));
-            dc.DrawLine(goldBracket, new Point(m + 14, m + 8), new Point(m + 28, m + 8));
+            // Soft wide cyan outer bloom
+            LinearGradientBrush bloom = new LinearGradientBrush();
+            bloom.StartPoint = new Point(0, 0);
+            bloom.EndPoint = new Point(1, 0);
+            bloom.GradientStops.Add(new GradientStop(Color.FromArgb(0, 56, 189, 248), 0.0));
+            bloom.GradientStops.Add(new GradientStop(WithAlpha(ColCyan, 125, beamAlpha), 0.3));
+            bloom.GradientStops.Add(new GradientStop(WithAlpha(ColCyanBright, 160, beamAlpha), 0.75));
+            bloom.GradientStops.Add(new GradientStop(Color.FromArgb(0, 56, 189, 248), 1.0));
+            bloom.Freeze();
+            dc.DrawRectangle(bloom, null, new Rect(x1, cy - 12.0, x2 - x1, 24.0));
 
-            // Top-Right
-            dc.DrawLine(cyanBracket, new Point(w - m - arm, m), new Point(w - m - 8, m));
-            dc.DrawLine(cyanBracket, new Point(w - m - 8, m), new Point(w - m, m + 8));
-            dc.DrawLine(cyanBracket, new Point(w - m, m + 8), new Point(w - m, m + arm));
-            dc.DrawLine(goldBracket, new Point(w - m - 28, m + 8), new Point(w - m - 14, m + 8));
+            // Razor-sharp cyan-white core beam + gold streak
+            Pen corePen = new Pen(new SolidColorBrush(WithAlpha(Color.FromRgb(235, 252, 255), 245, beamAlpha)), 2.8);
+            corePen.Freeze();
+            dc.DrawLine(corePen, new Point(x1, cy), new Point(x2, cy));
 
-            // Bottom-Left
-            dc.DrawLine(cyanBracket, new Point(m, h - m - arm), new Point(m, h - m - 8));
-            dc.DrawLine(cyanBracket, new Point(m, h - m - 8), new Point(m + 8, h - m));
-            dc.DrawLine(cyanBracket, new Point(m + 8, h - m), new Point(m + arm, h - m));
-            dc.DrawLine(goldBracket, new Point(m + 14, h - m - 8), new Point(m + 28, h - m - 8));
+            Pen goldStreak = new Pen(new SolidColorBrush(WithAlpha(ColGold, 165, beamAlpha)), 1.2);
+            goldStreak.Freeze();
+            dc.DrawLine(goldStreak, new Point(x1 + (x2 - x1) * 0.15, cy + 1.5), new Point(x2, cy + 1.5));
 
-            // Bottom-Right
-            dc.DrawLine(cyanBracket, new Point(w - m - arm, h - m), new Point(w - m - 8, h - m));
-            dc.DrawLine(cyanBracket, new Point(w - m - 8, h - m), new Point(w - m, h - m - 8));
-            dc.DrawLine(cyanBracket, new Point(w - m, h - m - 8), new Point(w - m, h - m - arm));
-            dc.DrawLine(goldBracket, new Point(w - m - 28, h - m - 8), new Point(w - m - 14, h - m - 8));
-
-            // Visor corner micro-labels
-            FormattedText tl = MakeText("SYS // J.A.R.V.I.S. TACTICAL OS v2.5", _monoSmall, 10.5, ColCyan, a * 0.85);
-            dc.DrawText(tl, new Point(m + 46, m + 3));
-
-            FormattedText tr = MakeText("NET // TAILSCALE ENCRYPTED", _monoSmall, 10.5, ColCyan, a * 0.85);
-            dc.DrawText(tr, new Point(w - m - 46 - tr.Width, m + 3));
-
-            FormattedText bl = MakeText("SEC // LEVEL ALPHA · BIOMETRIC OK", _monoSmall, 10.5, ColGold, a * 0.80);
-            dc.DrawText(bl, new Point(m + 46, h - m - 16));
-
-            FormattedText br = MakeText("CLICK OR ESC // DOCK HUD", _monoSmall, 10.5, ColMuted, a * 0.78);
-            dc.DrawText(br, new Point(w - m - 46 - br.Width, h - m - 16));
+            // Blazing leading head orb during sweep (0.08s .. 0.54s)
+            if (t <= T_BEAM_CROSS + 0.12)
+            {
+                double orbA = beamAlpha * (1.0 - Clamp01((t - T_BEAM_CROSS) / 0.12));
+                RadialGradientBrush orb = new RadialGradientBrush(
+                    WithAlpha(Color.FromRgb(255, 255, 255), 255, orbA),
+                    Color.FromArgb(0, 56, 189, 248)
+                );
+                orb.GradientStops.Add(new GradientStop(WithAlpha(Color.FromRgb(255, 255, 255), 255, orbA), 0.0));
+                orb.GradientStops.Add(new GradientStop(WithAlpha(ColGoldSoft, 210, orbA), 0.35));
+                orb.GradientStops.Add(new GradientStop(WithAlpha(ColCyan, 90, orbA), 0.7));
+                orb.GradientStops.Add(new GradientStop(Color.FromArgb(0, 56, 189, 248), 1.0));
+                orb.Freeze();
+                dc.DrawEllipse(orb, null, new Point(headX, cy), 42.0, 20.0);
+            }
         }
 
-        private void DrawLeftTelemetryWing(DrawingContext dc, double h, double t, double alpha, BootStatusData st)
+        private void DrawAerospaceReticles(DrawingContext dc, double w, double h, double cx, double cy, double r, double t, double fullAlpha)
         {
-            double x = 54.0;
-            double cardW = 338.0;
-            double cardH = 54.0;
-            double gap = 10.0;
-            double totalH = _mods.Length * cardH + (_mods.Length - 1) * gap;
-            double startY = Math.Max(82.0, h * 0.5 - totalH * 0.52);
+            double a = fullAlpha * EaseOutCubic((t - T_WINGS) / 0.45);
+            if (a <= 0.01) return;
 
-            double hdrA = alpha * EaseOutCubic(t / 0.35);
-            FormattedText hdr = MakeText("SUBSYSTEM DIAGNOSTICS  //  LIVE", _monoFont, 12.0, ColGold, hdrA * 0.95);
-            dc.DrawText(hdr, new Point(x + 2, startY - 24.0));
+            // Subtle corner coordinate markers
+            double m = 30.0;
+            double arm = 30.0;
+            Pen cornerPen = new Pen(new SolidColorBrush(WithAlpha(ColCyan, 130, a)), 1.3);
+            cornerPen.Freeze();
+            dc.DrawLine(cornerPen, new Point(m, m + arm), new Point(m, m));
+            dc.DrawLine(cornerPen, new Point(m, m), new Point(m + arm, m));
+            dc.DrawLine(cornerPen, new Point(w - m - arm, m), new Point(w - m, m));
+            dc.DrawLine(cornerPen, new Point(w - m, m), new Point(w - m, m + arm));
+            dc.DrawLine(cornerPen, new Point(m, h - m - arm), new Point(m, h - m));
+            dc.DrawLine(cornerPen, new Point(m, h - m), new Point(m + arm, h - m));
+            dc.DrawLine(cornerPen, new Point(w - m - arm, h - m), new Point(w - m, h - m));
+            dc.DrawLine(cornerPen, new Point(w - m, h - m - arm), new Point(w - m, h - m));
 
+            // Top Heading Compass Scale (-60  -30   0   30   60)
+            double compY = Math.Max(46.0, cy - r * 1.62);
+            double compW = 340.0;
+            Pen scalePen = new Pen(new SolidColorBrush(WithAlpha(ColCyan, 120, a)), 1.0);
+            scalePen.Freeze();
+            dc.DrawLine(scalePen, new Point(cx - compW * 0.5, compY), new Point(cx + compW * 0.5, compY));
+            string[] hdgs = { "-60", "-30", "0", "+30", "+60" };
+            for (int i = -12; i <= 12; i++)
+            {
+                double tx = cx + i * (compW / 24.0);
+                bool major = (i % 6 == 0);
+                dc.DrawLine(scalePen, new Point(tx, compY), new Point(tx, compY - (major ? 9.0 : 5.0)));
+                if (major)
+                {
+                    int hIdx = (i + 12) / 6;
+                    FormattedText ft = MakeText(hdgs[hIdx], _monoSmall, 9.5, ColMuted, a * 0.88);
+                    dc.DrawText(ft, new Point(tx - ft.Width * 0.5, compY - 24.0));
+                }
+            }
+            // Gold center heading caret
+            SolidColorBrush goldCaret = new SolidColorBrush(WithAlpha(ColGold, 230, a));
+            goldCaret.Freeze();
+            StreamGeometry cg = new StreamGeometry();
+            using (StreamGeometryContext ctx = cg.Open())
+            {
+                ctx.BeginFigure(new Point(cx - 5, compY + 3), true, true);
+                ctx.LineTo(new Point(cx + 5, compY + 3), true, false);
+                ctx.LineTo(new Point(cx, compY + 10), true, false);
+            }
+            cg.Freeze();
+            dc.DrawGeometry(goldCaret, null, cg);
+
+            // Outer polar coordinate circle + degree callouts around Singularity
+            double polarR = r * 1.42;
+            Pen tickPen = new Pen(new SolidColorBrush(WithAlpha(ColCyan, 90, a)), 1.0);
+            tickPen.Freeze();
+            for (int i = 0; i < 60; i++)
+            {
+                double ang = (i * 6.0) * Math.PI / 180.0;
+                if (Math.Abs(Math.Sin(ang)) < 0.25) continue; // leave horizontal flare gap clean
+                double r1 = (i % 5 == 0) ? polarR * 0.965 : polarR * 0.985;
+                dc.DrawLine(tickPen,
+                    new Point(cx + Math.Cos(ang) * r1, cy + Math.Sin(ang) * r1),
+                    new Point(cx + Math.Cos(ang) * polarR, cy + Math.Sin(ang) * polarR));
+            }
+            FormattedText d1 = MakeText("260°", _monoSmall, 9.5, ColGold, a * 0.72);
+            dc.DrawText(d1, new Point(cx - polarR * 1.08 - d1.Width, cy - polarR * 0.65));
+            FormattedText d2 = MakeText("060°", _monoSmall, 9.5, ColCyan, a * 0.72);
+            dc.DrawText(d2, new Point(cx + polarR * 1.08, cy - polarR * 0.65));
+            FormattedText d3 = MakeText("210°", _monoSmall, 9.5, ColCyan, a * 0.72);
+            dc.DrawText(d3, new Point(cx - polarR * 1.08 - d3.Width, cy + polarR * 0.58));
+            FormattedText d4 = MakeText("140°", _monoSmall, 9.5, ColGold, a * 0.72);
+            dc.DrawText(d4, new Point(cx + polarR * 1.08, cy + polarR * 0.58));
+
+            // Pitch ladders flanking center
+            double lx = cx - r * 1.56;
+            double rx = cx + r * 1.56;
+            for (int row = -4; row <= 4; row++)
+            {
+                double py = cy + row * 24.0;
+                double tw = (row % 2 == 0) ? 10.0 : 5.0;
+                dc.DrawLine(scalePen, new Point(lx - tw, py), new Point(lx, py));
+                dc.DrawLine(scalePen, new Point(rx, py), new Point(rx + tw, py));
+            }
+        }
+
+        private void DrawSingularityCore(DrawingContext dc, double cx, double cy, double r, double t, double alpha, double dockProgress, float env)
+        {
+            double birth = EaseOutCubic((t - T_BIRTH) / 0.62);
+            double curR = r * (0.25 + 0.75 * birth);
+            double a = alpha * birth;
+
+            // Birth Shockwave Ring
+            if (t >= T_BIRTH && t <= T_BIRTH + 0.65 && dockProgress < 0.2)
+            {
+                double wp = (t - T_BIRTH) / 0.65;
+                double wr = r * (0.45 + 1.25 * EaseOutCubic(wp));
+                Pen wavePen = new Pen(new SolidColorBrush(WithAlpha(ColGold, 190, a * (1.0 - wp))), 2.4);
+                wavePen.Freeze();
+                dc.DrawEllipse(null, wavePen, new Point(cx, cy), wr, wr);
+            }
+
+            // Voice-Reactive Gravitational Ripples while JARVIS speaks
+            if (env > 0.12f && dockProgress < 0.25)
+            {
+                double rp = (t * 1.6) % 1.0;
+                double rr = curR * (0.65 + 0.85 * rp);
+                Pen ripPen = new Pen(new SolidColorBrush(WithAlpha(ColCyanBright, 110, a * env * (1.0 - rp))), 1.4);
+                ripPen.Freeze();
+                dc.DrawEllipse(null, ripPen, new Point(cx, cy), rr, rr);
+            }
+
+            // Soft Lensing Ambient Glow behind event horizon
+            double glowR = curR * (1.28 + env * 0.22);
+            RadialGradientBrush haloBg = new RadialGradientBrush(
+                WithAlpha(ColGold, 105, a),
+                Color.FromArgb(0, 56, 189, 248)
+            );
+            haloBg.GradientStops.Add(new GradientStop(WithAlpha(ColGoldSoft, 125, a), 0.38));
+            haloBg.GradientStops.Add(new GradientStop(WithAlpha(ColCyan, 95, a), 0.65));
+            haloBg.GradientStops.Add(new GradientStop(Color.FromArgb(0, 56, 189, 248), 1.0));
+            haloBg.Freeze();
+            dc.DrawEllipse(haloBg, null, new Point(cx, cy), glowR, glowR);
+
+            // Back Gravitationally Lensed Top & Bottom Gargantua Arc Strands (24 swirling strands)
+            for (int i = 0; i < 24; i++)
+            {
+                double strandNorm = i / 23.0;
+                double sr = curR * (0.50 + 0.44 * strandNorm);
+                bool gold = (i % 3 == 1 || i % 5 == 0);
+                double speed = (gold ? 95.0 : 125.0) * (1.15 - 0.35 * strandNorm);
+                double sweep = 115.0 + (i % 4) * 32.0;
+                double startDeg = t * speed + i * 47.0;
+                Color sc = gold ? (i % 2 == 0 ? ColGold : ColGoldSoft) : (i % 2 == 0 ? ColCyan : ColElectric);
+                int baseAlpha = (int)(110 + (1.0 - strandNorm) * 125 + env * 40.0);
+                if (baseAlpha > 255) baseAlpha = 255;
+                Pen spPen = new Pen(new SolidColorBrush(WithAlpha(sc, baseAlpha, a)), Math.Max(1.0, curR * (0.012 + (1.0 - strandNorm) * 0.018)));
+                spPen.StartLineCap = PenLineCap.Round;
+                spPen.EndLineCap = PenLineCap.Round;
+                spPen.Freeze();
+                DrawArcSegment(dc, cx, cy, sr, startDeg, startDeg + sweep, spPen);
+            }
+
+            // Tilted Swirling Relativistic Accretion Disk (-13 deg tilt)
+            dc.PushTransform(new RotateTransform(-13.0, cx, cy));
+            for (int i = 0; i < 16; i++)
+            {
+                double dn = i / 15.0;
+                double rx = curR * (0.98 + dn * 0.62);
+                double ry = curR * (0.20 + dn * 0.19);
+                bool gold = (i % 3 == 0);
+                Color dcCol = gold ? ColGold : ColCyanBright;
+                Pen dp = new Pen(new SolidColorBrush(WithAlpha(dcCol, (int)(145 - dn * 80), a)), Math.Max(0.9, curR * 0.015));
+                dp.Freeze();
+                dc.DrawEllipse(null, dp, new Point(cx, cy), rx, ry);
+            }
+            if (curR > 40.0)
+            {
+                for (int i = 0; i < _sparks.Length; i++)
+                {
+                    SparkParticle sp = _sparks[i];
+                    double ang = sp.Angle0 + t * sp.Speed;
+                    double px = cx + Math.Cos(ang) * (curR * sp.RadiusNorm);
+                    double py = cy + Math.Sin(ang) * (curR * sp.RadiusNorm * 0.30);
+                    SolidColorBrush sb = new SolidColorBrush(WithAlpha(sp.IsGold ? ColGoldSoft : ColCyanBright, 225, a));
+                    sb.Freeze();
+                    dc.DrawEllipse(sb, null, new Point(px, py), sp.Size, sp.Size);
+                }
+            }
+            dc.Pop();
+
+            // Pure Pitch-Black Event Horizon Void + Blazing Photon Ring
+            double voidR = curR * 0.455;
+            SolidColorBrush voidBrush = new SolidColorBrush(WithAlpha(ColVoid, 255, a));
+            voidBrush.Freeze();
+            dc.DrawEllipse(voidBrush, null, new Point(cx, cy), voidR, voidR);
+
+            Pen photonRing = new Pen(new SolidColorBrush(WithAlpha(Color.FromRgb(255, 248, 225), 235, a)), Math.Max(1.3, curR * (0.018 + env * 0.016)));
+            photonRing.Freeze();
+            dc.DrawEllipse(null, photonRing, new Point(cx, cy), voidR * 1.03, voidR * 1.03);
+
+            Pen cyanRim = new Pen(new SolidColorBrush(WithAlpha(ColElectric, 190, a)), Math.Max(1.0, curR * 0.012));
+            cyanRim.Freeze();
+            dc.DrawEllipse(null, cyanRim, new Point(cx, cy), voidR * 1.08, voidR * 1.08);
+
+            // Equatorial Anamorphic Horizontal Lens Flare slicing through Event Horizon
+            double flareHalfW = curR * (2.25 + env * 0.80);
+            double flareH = Math.Max(4.0, curR * (0.065 + env * 0.03));
+            LinearGradientBrush eqFlare = new LinearGradientBrush();
+            eqFlare.StartPoint = new Point(0, 0);
+            eqFlare.EndPoint = new Point(1, 0);
+            eqFlare.GradientStops.Add(new GradientStop(Color.FromArgb(0, 56, 189, 248), 0.0));
+            eqFlare.GradientStops.Add(new GradientStop(WithAlpha(ColCyan, 175, a), 0.25));
+            eqFlare.GradientStops.Add(new GradientStop(WithAlpha(Color.FromRgb(240, 253, 255), 245, a), 0.5));
+            eqFlare.GradientStops.Add(new GradientStop(WithAlpha(ColCyan, 175, a), 0.75));
+            eqFlare.GradientStops.Add(new GradientStop(Color.FromArgb(0, 56, 189, 248), 1.0));
+            eqFlare.Freeze();
+            dc.DrawRectangle(eqFlare, null, new Rect(cx - flareHalfW, cy - flareH * 0.5, flareHalfW * 2.0, flareH));
+
+            Pen thinEq = new Pen(new SolidColorBrush(WithAlpha(Color.FromRgb(255, 255, 255), 220, a)), Math.Max(1.0, curR * 0.012));
+            thinEq.Freeze();
+            dc.DrawLine(thinEq, new Point(cx - flareHalfW * 0.92, cy), new Point(cx + flareHalfW * 0.92, cy));
+
+            // Left & Right Equatorial Relativistic Pinch Hotspots
+            double pinchX = voidR * 1.08;
+            RadialGradientBrush pinch = new RadialGradientBrush(
+                WithAlpha(Color.FromRgb(255, 255, 255), 255, a),
+                Color.FromArgb(0, 251, 191, 36)
+            );
+            pinch.GradientStops.Add(new GradientStop(WithAlpha(Color.FromRgb(255, 255, 255), 255, a), 0.0));
+            pinch.GradientStops.Add(new GradientStop(WithAlpha(ColGoldSoft, 220, a), 0.35));
+            pinch.GradientStops.Add(new GradientStop(WithAlpha(ColCyan, 110, a), 0.7));
+            pinch.GradientStops.Add(new GradientStop(Color.FromArgb(0, 251, 191, 36), 1.0));
+            pinch.Freeze();
+            dc.DrawEllipse(pinch, null, new Point(cx - pinchX, cy), curR * 0.16, curR * 0.10);
+            dc.DrawEllipse(pinch, null, new Point(cx + pinchX, cy), curR * 0.16, curR * 0.10);
+        }
+
+        private void DrawUnfoldingWings(DrawingContext dc, double w, double h, double cx, double cy, double r, double t, double fullAlpha, BootStatusData st, float env)
+        {
+            double unfold = EaseOutCubic((t - T_WINGS) / 0.52);
+            double a = fullAlpha * unfold;
+            if (a <= 0.01) return;
+
+            double wingW = Math.Min(330.0, w * 0.24);
+            double wingH = 382.0;
+            double wingTop = cy - wingH * 0.5;
+            double clipH = wingH * unfold;
+            double clipTop = cy - clipH * 0.5;
+
+            double lx = 48.0;
+            double rx = w - 48.0 - wingW;
+
+            // Clip region expands vertically outward from centerY
+            dc.PushClip(new RectangleGeometry(new Rect(0, clipTop - 10.0, w, clipH + 20.0)));
+
+            // Warm Golden Arc Spines framing Singularity (Concept 1 color accent)
+            double spineR = r * 1.68;
+            Pen goldSpine = new Pen(new SolidColorBrush(WithAlpha(ColGold, 195, a)), 1.8);
+            goldSpine.Freeze();
+            DrawArcSegment(dc, cx, cy, spineR, 146.0, 214.0, goldSpine);
+            DrawArcSegment(dc, cx, cy, spineR, -34.0, 34.0, goldSpine);
+
+            // LEFT WING: CORE TELEMETRY
+            Rect leftRect = new Rect(lx, wingTop, wingW, wingH);
+            SolidColorBrush panelFill = new SolidColorBrush(Color.FromArgb(ScaleAlpha(178, a), 6, 13, 26));
+            panelFill.Freeze();
+            Pen panelBorder = new Pen(new SolidColorBrush(WithAlpha(ColCyan, 125, a)), 1.1);
+            panelBorder.Freeze();
+            DrawChamferRect(dc, leftRect, 12.0, panelFill, panelBorder);
+
+            DrawPanelHeader(dc, leftRect, "CORE TELEMETRY", a);
+
+            double rowY = leftRect.Top + 44.0;
             for (int i = 0; i < _mods.Length; i++)
             {
-                double startSec = 0.25 + i * 0.24;
-                if (t < startSec) continue;
-                double p = EaseOutCubic((t - startSec) / 0.30);
-                double cardA = alpha * p;
-                double slideX = (1.0 - p) * -18.0;
-
+                double mp = EaseOutCubic((t - (T_WINGS + 0.08 + i * 0.14)) / 0.48);
                 TelemetryMod mod = _mods[i];
-                Color accent = mod.AccentFn(st);
-                double targetRatio = mod.RatioFn(st);
-                double fillP = Clamp01((t - startSec) / 0.42);
-                double barRatio = targetRatio * EaseOutCubic(fillP);
-                bool locked = fillP >= 0.99;
+                Color barCol = mod.IsGold ? ColGold : ColCyan;
+                double pctVal = mod.RatioFn(st) * mp;
+                int pctNum = (int)Math.Round(pctVal * 100.0);
 
-                Rect r = new Rect(x + slideX, startY + i * (cardH + gap), cardW, cardH);
-                SolidColorBrush fill = new SolidColorBrush(Color.FromArgb(ScaleAlpha(168, cardA), 11, 19, 36));
-                fill.Freeze();
-                Pen border = new Pen(new SolidColorBrush(WithAlpha(locked ? accent : ColCyan, locked ? 150 : 90, cardA)), 1.0);
-                border.Freeze();
-                DrawChamferRect(dc, r, 9.0, fill, border);
+                FormattedText ftName = MakeText(mod.Name, _monoSmall, 10.5, ColSlateText, a * 0.92);
+                dc.DrawText(ftName, new Point(leftRect.Left + 16.0, rowY));
 
-                // Left vertical accent stripe
-                SolidColorBrush stripe = new SolidColorBrush(WithAlpha(accent, 220, cardA));
-                stripe.Freeze();
-                dc.DrawRectangle(stripe, null, new Rect(r.Left, r.Top + 10.0, 3.0, r.Height - 20.0));
+                string rightLbl = string.Format(CultureInfo.InvariantCulture, "{0} · {1}%", mod.BadgeFn(st), pctNum);
+                FormattedText ftBadge = MakeText(rightLbl, _monoSmall, 10.0, barCol, a);
+                dc.DrawText(ftBadge, new Point(leftRect.Right - 16.0 - ftBadge.Width, rowY));
 
-                FormattedText ftCode = MakeText(mod.Code, _monoSmall, 10.0, ColMuted, cardA * 0.90);
-                dc.DrawText(ftCode, new Point(r.Left + 12.0, r.Top + 7.0));
-
-                FormattedText ftName = MakeText(mod.Name, _monoFont, 12.0, ColSlateText, cardA);
-                dc.DrawText(ftName, new Point(r.Left + 62.0, r.Top + 6.0));
-
-                string badge = mod.BadgeFn(st);
-                FormattedText ftBadge = MakeText(badge, _monoFont, 11.5, locked ? accent : ColGold, cardA);
-                dc.DrawText(ftBadge, new Point(r.Right - 12.0 - ftBadge.Width, r.Top + 7.0));
-
-                // Progress bar track + active fill
-                double barX = r.Left + 12.0;
-                double barY = r.Top + 34.0;
-                double barW = r.Width - 24.0;
-                SolidColorBrush track = new SolidColorBrush(Color.FromArgb(ScaleAlpha(120, cardA), 30, 41, 59));
+                double barW = leftRect.Width - 32.0;
+                SolidColorBrush track = new SolidColorBrush(Color.FromArgb(ScaleAlpha(110, a), 30, 41, 59));
                 track.Freeze();
-                dc.DrawRectangle(track, null, new Rect(barX, barY, barW, 5.0));
+                dc.DrawRectangle(track, null, new Rect(leftRect.Left + 16.0, rowY + 17.0, barW, 5.0));
 
-                LinearGradientBrush fillGrad = new LinearGradientBrush(
-                    WithAlpha(ColIndigo, 235, cardA),
-                    WithAlpha(accent, 250, cardA),
-                    new Point(0, 0),
-                    new Point(1, 0)
-                );
-                fillGrad.Freeze();
-                dc.DrawRectangle(fillGrad, null, new Rect(barX, barY, Math.Max(4.0, barW * barRatio), 5.0));
+                SolidColorBrush fillB = new SolidColorBrush(WithAlpha(barCol, 235, a));
+                fillB.Freeze();
+                dc.DrawRectangle(fillB, null, new Rect(leftRect.Left + 16.0, rowY + 17.0, Math.Max(3.0, barW * pctVal), 5.0));
+                rowY += 36.0;
             }
-        }
 
-        private void DrawRightMissionWing(DrawingContext dc, double w, double h, double t, double alpha, BootStatusData st)
-        {
-            double cardW = 338.0;
-            double x = w - 54.0 - cardW;
-            double startY = Math.Max(82.0, h * 0.5 - 195.0);
+            // Left Wing: 24-Bar Acoustic Matrix Equalizer
+            double eqY = rowY + 6.0;
+            FormattedText ftEq = MakeText("ACOUSTIC MATRIX", _monoSmall, 9.5, ColMuted, a * 0.85);
+            dc.DrawText(ftEq, new Point(leftRect.Left + 16.0, eqY));
+            double eqBaseY = eqY + 52.0;
+            double eqBarW = (leftRect.Width - 32.0) / 24.0;
+            for (int b = 0; b < 24; b++)
+            {
+                double idle = 0.14 + 0.12 * Math.Sin(t * 5.0 + b * 0.6);
+                double voiceBar = env * (0.45 + 0.55 * Math.Abs(Math.Sin(b * 0.85 + t * 13.0)));
+                double bh = Math.Max(3.0, 32.0 * Math.Min(1.0, idle + voiceBar));
+                SolidColorBrush eqB = new SolidColorBrush(WithAlpha(b % 4 == 0 ? ColGold : ColCyanBright, 215, a));
+                eqB.Freeze();
+                dc.DrawRectangle(eqB, null, new Rect(leftRect.Left + 16.0 + b * eqBarW, eqBaseY - bh, Math.Max(2.0, eqBarW - 2.5), bh));
+            }
 
-            double pChrono = EaseOutCubic((t - 0.15) / 0.40);
-            if (pChrono <= 0.01) return;
-            double aChrono = alpha * pChrono;
-            double slideX = (1.0 - pChrono) * 18.0;
+            // Left Wing: Host Memory / Disk Big Readout
+            double memY = eqBaseY + 14.0;
+            FormattedText ftMemHdr = MakeText("MEMORY · STORAGE", _monoSmall, 9.5, ColMuted, a * 0.85);
+            dc.DrawText(ftMemHdr, new Point(leftRect.Left + 16.0, memY));
+            string memVal = string.Format(CultureInfo.InvariantCulture, "{0:0.0} / {1:0.0} GB", st.MemUsedGb, st.MemTotalGb);
+            FormattedText ftMemVal = MakeText(memVal, _uiBold, 22.0, ColGold, a);
+            dc.DrawText(ftMemVal, new Point(leftRect.Left + 16.0, memY + 16.0));
+            string diskVal = string.Format(CultureInfo.InvariantCulture, "FREE {0} GB", st.DiskFreeGb);
+            FormattedText ftDisk = MakeText(diskVal, _monoFont, 11.5, ColCyanBright, a * 0.90);
+            dc.DrawText(ftDisk, new Point(leftRect.Right - 16.0 - ftDisk.Width, memY + 24.0));
 
-            // Chrono Card
-            Rect chronoRect = new Rect(x + slideX, startY, cardW, 118.0);
-            SolidColorBrush cFill = new SolidColorBrush(Color.FromArgb(ScaleAlpha(178, aChrono), 11, 19, 36));
-            cFill.Freeze();
-            Pen cBorder = new Pen(new SolidColorBrush(WithAlpha(ColCyan, 145, aChrono)), 1.1);
-            cBorder.Freeze();
-            DrawChamferRect(dc, chronoRect, 12.0, cFill, cBorder);
+            // RIGHT WING: SYSTEM CLOCK & MISSIONS
+            Rect rightRect = new Rect(rx, wingTop, wingW, wingH);
+            DrawChamferRect(dc, rightRect, 12.0, panelFill, panelBorder);
+            DrawPanelHeader(dc, rightRect, "SYSTEM CLOCK", a);
 
             DateTime now = DateTime.Now;
             string timeMain = now.ToString("HH:mm:ss", _koCulture);
             string msStr = now.ToString(".ff", _koCulture);
             string dateStr = now.ToString("yyyy.MM.dd (ddd) // \\K\\S\\T", _koCulture);
 
-            FormattedText ftMain = MakeText(timeMain, _chronoFont, 40.0, Color.FromRgb(248, 250, 252), aChrono);
-            dc.DrawText(ftMain, new Point(chronoRect.Left + 18.0, chronoRect.Top + 14.0));
+            FormattedText ftTime = MakeText(timeMain, _chronoFont, 34.0, Color.FromRgb(248, 250, 252), a);
+            dc.DrawText(ftTime, new Point(rightRect.Left + 16.0, rightRect.Top + 42.0));
+            FormattedText ftMs = MakeText(msStr, _monoFont, 15.0, ColGold, a);
+            dc.DrawText(ftMs, new Point(rightRect.Left + 18.0 + ftTime.Width, rightRect.Top + 57.0));
+            FormattedText ftDate = MakeText(dateStr, _monoSmall, 10.5, ColCyanBright, a * 0.88);
+            dc.DrawText(ftDate, new Point(rightRect.Left + 16.0, rightRect.Top + 86.0));
 
-            FormattedText ftMs = MakeText(msStr, _monoFont, 18.0, ColGold, aChrono * 0.95);
-            dc.DrawText(ftMs, new Point(chronoRect.Left + 20.0 + ftMain.Width, chronoRect.Top + 32.0));
+            // Right Wing: Live Signal Wave Curve
+            double waveTop = rightRect.Top + 114.0;
+            FormattedText ftSig = MakeText("SIGNAL WAVE // TELEMETRY", _monoSmall, 9.5, ColMuted, a * 0.85);
+            dc.DrawText(ftSig, new Point(rightRect.Left + 16.0, waveTop));
+            DrawSignalWave(dc, rightRect.Left + 16.0, waveTop + 34.0, rightRect.Width - 32.0, 14.0, t, env, a);
 
-            FormattedText ftDate = MakeText(dateStr, _monoSmall, 11.5, ColCyanBright, aChrono * 0.88);
-            dc.DrawText(ftDate, new Point(chronoRect.Left + 18.0, chronoRect.Top + 66.0));
+            // Right Wing: 3 Mission Stat Rows (Concept 1 gold/cyan contrast)
+            string[] mTags = { "TODAY SCHEDULE", "ACTIVE MISSIONS", "CALL REVIEW QUEUE" };
+            string[] mLabels = { "오늘 구글 일정", "진행 중인 할 일", "미확인 통화 결산" };
+            int[] mCounts = { st.TodayEvents, st.ActiveTodos, st.PendingCalls };
+            Color[] mCols = { ColCyan, ColGold, st.PendingCalls > 0 ? ColGold : ColEmerald };
 
-            bool locked = t >= T_LOCK;
-            Color statusCol = locked ? ColEmerald : ColGold;
-            string statusTxt = locked ? "◆ ALL SUBSYSTEMS NOMINAL" : "◇ CALIBRATING TELEMETRY...";
-            FormattedText ftNom = MakeText(statusTxt, _monoFont, 11.5, statusCol, aChrono);
-            dc.DrawText(ftNom, new Point(chronoRect.Left + 18.0, chronoRect.Top + 88.0));
-
-            // 3 Mission Stat Cards
-            string[] tags = { "TODAY SCHEDULE", "ACTIVE MISSIONS", "CALL REVIEW QUEUE" };
-            string[] titles = { "오늘 구글 일정", "진행 중인 할 일", "미확인 통화 결산" };
-            int[] counts = { st.TodayEvents, st.ActiveTodos, st.PendingCalls };
-            string[] units = { "건", "건", "건 대기" };
-            Color[] accents = { ColCyan, ColIndigo, st.PendingCalls > 0 ? ColGold : ColEmerald };
-
-            double tileY = chronoRect.Bottom + 14.0;
+            double my = waveTop + 62.0;
             for (int i = 0; i < 3; i++)
             {
-                double ts = 0.65 + i * 0.22;
-                if (t < ts) continue;
-                double tp = EaseOutCubic((t - ts) / 0.30);
-                double ta = alpha * tp;
-                double tsX = (1.0 - tp) * 16.0;
+                Rect mr = new Rect(rightRect.Left + 14.0, my + i * 62.0, rightRect.Width - 28.0, 54.0);
+                SolidColorBrush mFill = new SolidColorBrush(Color.FromArgb(ScaleAlpha(140, a), 11, 21, 40));
+                mFill.Freeze();
+                Pen mBorder = new Pen(new SolidColorBrush(WithAlpha(mCols[i], 115, a)), 1.0);
+                mBorder.Freeze();
+                DrawChamferRect(dc, mr, 7.0, mFill, mBorder);
 
-                Rect tr = new Rect(x + tsX, tileY + i * 74.0, cardW, 64.0);
-                SolidColorBrush tFill = new SolidColorBrush(Color.FromArgb(ScaleAlpha(168, ta), 13, 22, 42));
-                tFill.Freeze();
-                Pen tPen = new Pen(new SolidColorBrush(WithAlpha(accents[i], (i == 2 && st.PendingCalls > 0) ? 190 : 120, ta)), 1.05);
-                tPen.Freeze();
-                DrawChamferRect(dc, tr, 9.0, tFill, tPen);
+                FormattedText mt = MakeText(mTags[i], _monoSmall, 9.0, ColMuted, a * 0.88);
+                dc.DrawText(mt, new Point(mr.Left + 12.0, mr.Top + 8.0));
+                FormattedText ml = MakeText(mLabels[i], _uiBold, 13.0, ColSlateText, a);
+                dc.DrawText(ml, new Point(mr.Left + 12.0, mr.Top + 23.0));
 
-                FormattedText ftTag = MakeText(tags[i], _monoSmall, 10.0, ColMuted, ta * 0.90);
-                dc.DrawText(ftTag, new Point(tr.Left + 14.0, tr.Top + 10.0));
-
-                FormattedText ftTitle = MakeText(titles[i], _uiBold, 14.0, ColSlateText, ta);
-                dc.DrawText(ftTitle, new Point(tr.Left + 14.0, tr.Top + 28.0));
-
-                string valStr = string.Format(CultureInfo.InvariantCulture, "{0}{1}", counts[i], units[i]);
-                FormattedText ftVal = MakeText(valStr, _uiBold, 20.0, accents[i], ta);
-                dc.DrawText(ftVal, new Point(tr.Right - 16.0 - ftVal.Width, tr.Top + 17.0));
+                string valTxt = string.Format(CultureInfo.InvariantCulture, "{0:00}", mCounts[i]);
+                FormattedText mv = MakeText(valTxt, _uiBold, 22.0, mCols[i], a);
+                dc.DrawText(mv, new Point(mr.Right - 14.0 - mv.Width, mr.Top + 12.0));
             }
+
+            dc.Pop();
         }
 
-        private void DrawCenterCommandplate(DrawingContext dc, double cx, double topY, double t, double alpha, BootStatusData st)
+        private void DrawPanelHeader(DrawingContext dc, Rect panel, string title, double a)
         {
-            double titleP = EaseOutCubic((t - 0.35) / 0.50);
-            if (titleP > 0.01)
+            FormattedText ft = MakeText(title, _monoSmall, 10.5, ColCyanBright, a * 0.92);
+            dc.DrawText(ft, new Point(panel.Left + 16.0, panel.Top + 13.0));
+
+            SolidColorBrush pipCyan = new SolidColorBrush(WithAlpha(ColCyan, 240, a));
+            pipCyan.Freeze();
+            SolidColorBrush pipGold = new SolidColorBrush(WithAlpha(ColGold, 240, a));
+            pipGold.Freeze();
+            dc.DrawEllipse(pipCyan, null, new Point(panel.Right - 30.0, panel.Top + 19.0), 3.0, 3.0);
+            dc.DrawEllipse(pipGold, null, new Point(panel.Right - 18.0, panel.Top + 19.0), 3.0, 3.0);
+
+            Pen div = new Pen(new SolidColorBrush(WithAlpha(ColCyan, 75, a)), 1.0);
+            div.Freeze();
+            dc.DrawLine(div, new Point(panel.Left + 14.0, panel.Top + 33.0), new Point(panel.Right - 14.0, panel.Top + 33.0));
+        }
+
+        private static void DrawSignalWave(DrawingContext dc, double x, double midY, double width, double amp, double t, float env, double a)
+        {
+            StreamGeometry sg = new StreamGeometry();
+            using (StreamGeometryContext ctx = sg.Open())
             {
-                double ta = alpha * titleP;
-                // Winged diamond divider (────── ◆ ──────)
-                Pen goldLine = new Pen(new SolidColorBrush(WithAlpha(ColGold, 190, ta)), 1.2);
-                goldLine.Freeze();
-                dc.DrawLine(goldLine, new Point(cx - 170.0, topY), new Point(cx - 22.0, topY));
-                dc.DrawLine(goldLine, new Point(cx + 22.0, topY), new Point(cx + 170.0, topY));
-                DrawDiamond(dc, cx, topY, 6.5, WithAlpha(ColGold, 240, ta));
-
-                FormattedText titleGlow = MakeText("J . A . R . V . I . S .", _uiBold, 34.0, ColCyan, ta * 0.42);
-                dc.DrawText(titleGlow, new Point(cx - titleGlow.Width * 0.5, topY + 13.5));
-
-                FormattedText titleMain = MakeText("J . A . R . V . I . S .", _uiBold, 34.0, Color.FromRgb(240, 249, 255), ta);
-                dc.DrawText(titleMain, new Point(cx - titleMain.Width * 0.5, topY + 12.0));
-
-                FormattedText sub = MakeText(st.Subtitle, _uiFont, 12.5, ColCyanBright, ta * 0.85);
-                dc.DrawText(sub, new Point(cx - sub.Width * 0.5, topY + 56.0));
+                int steps = 48;
+                for (int i = 0; i <= steps; i++)
+                {
+                    double nx = i / (double)steps;
+                    double px = x + nx * width;
+                    double envWindow = Math.Sin(Math.PI * nx);
+                    double wave = Math.Sin(nx * 14.0 - t * 6.5) * 0.6 + Math.Sin(nx * 27.0 + t * 9.0) * 0.4;
+                    double py = midY + wave * amp * envWindow * (0.45 + env * 0.95);
+                    if (i == 0) ctx.BeginFigure(new Point(px, py), false, false);
+                    else ctx.LineTo(new Point(px, py), true, false);
+                }
             }
+            sg.Freeze();
+            Pen p = new Pen(new SolidColorBrush(WithAlpha(ColCyan, 210, a)), 1.4);
+            p.Freeze();
+            dc.DrawGeometry(null, p, sg);
+        }
 
-            if (t >= 2.25)
+        private void DrawCenterCommandplate(DrawingContext dc, double cx, double topY, double t, double alpha, BootStatusData st, float env)
+        {
+            double tp = EaseOutCubic((t - T_WINGS) / 0.45);
+            double a = alpha * tp;
+            if (a <= 0.01) return;
+
+            FormattedText glowTitle = MakeText("J . A . R . V . I . S .", _uiBold, 34.0, ColCyan, a * 0.45);
+            dc.DrawText(glowTitle, new Point(cx - glowTitle.Width * 0.5, topY + 1.5));
+
+            FormattedText mainTitle = MakeText("J . A . R . V . I . S .", _uiBold, 34.0, Color.FromRgb(240, 249, 255), a);
+            dc.DrawText(mainTitle, new Point(cx - mainTitle.Width * 0.5, topY));
+
+            // Horizontal reflection flare bar below J.A.R.V.I.S.
+            double lineW = 310.0;
+            LinearGradientBrush refFlare = new LinearGradientBrush();
+            refFlare.StartPoint = new Point(0, 0);
+            refFlare.EndPoint = new Point(1, 0);
+            refFlare.GradientStops.Add(new GradientStop(Color.FromArgb(0, 56, 189, 248), 0.0));
+            refFlare.GradientStops.Add(new GradientStop(WithAlpha(ColCyanBright, 210, a), 0.5));
+            refFlare.GradientStops.Add(new GradientStop(Color.FromArgb(0, 56, 189, 248), 1.0));
+            refFlare.Freeze();
+            dc.DrawRectangle(refFlare, null, new Rect(cx - lineW * 0.5, topY + 48.0, lineW, 2.0));
+
+            if (t >= 1.55)
             {
-                double gp = EaseOutCubic((t - 2.25) / 0.48);
+                double gp = EaseOutCubic((t - 1.55) / 0.45);
                 double ga = alpha * gp;
-                double slideY = (1.0 - gp) * 12.0;
+                double slideY = (1.0 - gp) * 10.0;
 
-                string greet = string.Format("어서 오십시오, {0}", st.OwnerTitle);
-                FormattedText ftGreet = MakeText(greet, _uiBold, 24.0, Color.FromRgb(248, 250, 252), ga);
-                double plateW = Math.Max(310.0, ftGreet.Width + 68.0);
-                double plateH = 52.0;
-                Rect plate = new Rect(cx - plateW * 0.5, topY + 86.0 + slideY, plateW, plateH);
+                string greet = string.Format("SYSTEMS ONLINE  //  어서 오십시오, {0}", st.OwnerTitle);
+                FormattedText ftGreet = MakeText(greet, _uiBold, 17.5, Color.FromRgb(248, 250, 252), ga);
+                double plateW = Math.Max(360.0, ftGreet.Width + 66.0);
+                Rect plate = new Rect(cx - plateW * 0.5, topY + 62.0 + slideY, plateW, 44.0);
 
-                SolidColorBrush pFill = new SolidColorBrush(Color.FromArgb(ScaleAlpha(185, ga), 10, 20, 40));
+                SolidColorBrush pFill = new SolidColorBrush(Color.FromArgb(ScaleAlpha(185, ga), 8, 17, 34));
                 pFill.Freeze();
-                Pen pPen = new Pen(new SolidColorBrush(WithAlpha(ColGold, 195, ga)), 1.3);
+                Pen pPen = new Pen(new SolidColorBrush(WithAlpha(ColGold, 200, ga)), 1.25);
                 pPen.Freeze();
-                DrawChamferRect(dc, plate, 11.0, pFill, pPen);
+                DrawChamferRect(dc, plate, 10.0, pFill, pPen);
 
-                dc.DrawText(ftGreet, new Point(cx - ftGreet.Width * 0.5, plate.Top + (plateH - ftGreet.Height) * 0.5));
+                dc.DrawText(ftGreet, new Point(cx - ftGreet.Width * 0.5, plate.Top + (plate.Height - ftGreet.Height) * 0.5));
             }
         }
 
         private void DrawDockedTacticalPill(DrawingContext dc, Rect pill, double alpha, BootStatusData st)
         {
-            SolidColorBrush fill = new SolidColorBrush(Color.FromArgb(ScaleAlpha(232, alpha), 7, 15, 30));
+            SolidColorBrush fill = new SolidColorBrush(Color.FromArgb(ScaleAlpha(232, alpha), 6, 13, 26));
             fill.Freeze();
             Pen border = new Pen(new SolidColorBrush(WithAlpha(ColCyan, 175, alpha)), 1.35);
             border.Freeze();
             DrawChamferRect(dc, pill, 10.0, fill, border);
 
-            // Stark Gold left tactical bar
             SolidColorBrush goldBar = new SolidColorBrush(WithAlpha(ColGold, 240, alpha));
             goldBar.Freeze();
             dc.DrawRectangle(goldBar, null, new Rect(pill.Left, pill.Top + 14.0, 3.5, pill.Height - 28.0));
 
-            FormattedText topLine = MakeText("◆ J.A.R.V.I.S. STANDBY // NOMINAL", _monoSmall, 10.5, ColEmerald, alpha * 0.95);
+            FormattedText topLine = MakeText("◆ J.A.R.V.I.S. SINGULARITY // NOMINAL", _monoSmall, 10.0, ColEmerald, alpha * 0.95);
             dc.DrawText(topLine, new Point(pill.Left + 16.0, pill.Top + 13.0));
 
             string greet = string.Format("어서 오십시오, {0}", st.OwnerTitle);
             FormattedText bottomLine = MakeText(greet, _uiBold, 14.5, Color.FromRgb(248, 250, 252), alpha);
             dc.DrawText(bottomLine, new Point(pill.Left + 16.0, pill.Top + 32.0));
-        }
-
-        private void DrawGyroHexCore(DrawingContext dc, double cx, double cy, double r, double t, double alpha, double dockProgress)
-        {
-            double appear = EaseOutCubic(t / 0.55);
-            double curR = r * (0.72 + 0.28 * appear);
-            double a = alpha * appear;
-            float env = GetEnvelopeAt(t);
-
-            // 1. Lock shockwave pulse at t = 2.20s
-            if (t >= T_LOCK && t <= T_LOCK + 0.55 && dockProgress < 0.2)
-            {
-                double wp = (t - T_LOCK) / 0.55;
-                double wr = curR * (0.95 + 0.45 * EaseOutCubic(wp));
-                Pen wavePen = new Pen(new SolidColorBrush(WithAlpha(ColGold, 190, a * (1.0 - wp))), 2.2);
-                wavePen.Freeze();
-                dc.DrawEllipse(null, wavePen, new Point(cx, cy), wr, wr);
-            }
-
-            // 2. Outer 360 azimuth compass ring
-            double rotCompass = t * 10.0;
-            Pen outerRingPen = new Pen(new SolidColorBrush(WithAlpha(ColCyan, 95, a)), Math.Max(0.8, curR * 0.008));
-            outerRingPen.Freeze();
-            dc.DrawEllipse(null, outerRingPen, new Point(cx, cy), curR * 1.04, curR * 1.04);
-            DrawTickRing(dc, cx, cy, curR * 0.96, curR * 1.02, 72, rotCompass, WithAlpha(ColCyanBright, 130, a), Math.Max(0.8, curR * 0.008));
-
-            // 3. 4 Stark Gold Mechanical Caliper Clamps snapping onto core
-            if (curR > 42.0)
-            {
-                double snapP = t < T_LOCK ? 0.0 : EaseOutCubic((t - T_LOCK) / 0.25);
-                double clampR = curR * (1.22 - 0.16 * snapP);
-                Pen clampPen = new Pen(new SolidColorBrush(WithAlpha(ColGold, snapP > 0.5 ? 235 : 140, a)), Math.Max(1.8, curR * 0.022));
-                clampPen.Freeze();
-                double[] angles = { 45.0, 135.0, 225.0, 315.0 };
-                for (int i = 0; i < 4; i++)
-                {
-                    DrawArcSegment(dc, cx, cy, clampR, angles[i] - 11.0, angles[i] + 11.0, clampPen);
-                }
-            }
-
-            // 4. Dual Tilted 3D Gyroscope Ellipses + orbiting nodes
-            DrawGyroEllipse(dc, cx, cy, curR * 0.88, curR * 0.35, 32.0 + Math.Sin(t * 0.6) * 4.0, t * 1.85, WithAlpha(ColIndigo, 185, a), Math.Max(1.1, curR * 0.013), WithAlpha(ColCyanBright, 240, a), Math.Max(2.0, curR * 0.026));
-            DrawGyroEllipse(dc, cx, cy, curR * 0.88, curR * 0.35, -32.0 + Math.Cos(t * 0.6) * 4.0, -t * 1.55 + 1.8, WithAlpha(ColCyan, 185, a), Math.Max(1.1, curR * 0.013), WithAlpha(ColGold, 240, a), Math.Max(2.0, curR * 0.026));
-
-            // 5. Double Counter-Rotating Hexagons
-            DrawPolygonRing(dc, cx, cy, curR * 0.58, 6, t * 24.0, WithAlpha(ColCyan, 195, a), Math.Max(1.2, curR * 0.014));
-            DrawPolygonRing(dc, cx, cy, curR * 0.44, 6, -t * 36.0 + 30.0, WithAlpha(ColIndigo, 180, a), Math.Max(1.0, curR * 0.011));
-
-            // 6. 36-Bar Voice-Synced Radial Equalizer
-            double barInnerR = curR * 0.24;
-            double voiceBoost = env * (0.20 + 0.06 * Math.Sin(t * 18.0));
-            for (int i = 0; i < 36; i++)
-            {
-                double rad = (i * 10.0 - t * 20.0) * Math.PI / 180.0;
-                double wave = 0.04 + 0.03 * Math.Sin(t * 7.5 + i * 0.75);
-                double lenNorm = wave + voiceBoost * (0.65 + 0.35 * Math.Abs(Math.Sin(i * 1.3 + t * 14.0)));
-                double rOut = barInnerR + curR * Math.Min(0.26, lenNorm);
-                bool goldTip = env > 0.22f && (i % 4 == 0);
-                Pen bp = new Pen(new SolidColorBrush(WithAlpha(goldTip ? ColGold : ColCyanBright, goldTip ? 235 : 200, a)), Math.Max(1.2, curR * 0.014));
-                bp.StartLineCap = PenLineCap.Round;
-                bp.EndLineCap = PenLineCap.Round;
-                bp.Freeze();
-                dc.DrawLine(bp,
-                    new Point(cx + Math.Cos(rad) * barInnerR, cy + Math.Sin(rad) * barInnerR),
-                    new Point(cx + Math.Cos(rad) * rOut, cy + Math.Sin(rad) * rOut));
-            }
-
-            // 7. Pulsing Plasma Core Orb
-            double corePulse = 0.85 + 0.15 * Math.Sin(t * 4.5) + env * 0.22;
-            RadialGradientBrush coreGlow = new RadialGradientBrush(
-                WithAlpha(Color.FromRgb(240, 253, 255), 255, a),
-                Color.FromArgb(0, 56, 189, 248)
-            );
-            coreGlow.GradientStops.Add(new GradientStop(WithAlpha(Color.FromRgb(255, 255, 255), 255, a), 0.0));
-            coreGlow.GradientStops.Add(new GradientStop(WithAlpha(ColCyan, 210, a), 0.35));
-            coreGlow.GradientStops.Add(new GradientStop(WithAlpha(ColIndigo, 85, a), 0.70));
-            coreGlow.GradientStops.Add(new GradientStop(Color.FromArgb(0, 56, 189, 248), 1.0));
-            coreGlow.Freeze();
-            dc.DrawEllipse(coreGlow, null, new Point(cx, cy), curR * 0.28 * corePulse, curR * 0.28 * corePulse);
-
-            SolidColorBrush coreDot = new SolidColorBrush(WithAlpha(Color.FromRgb(255, 255, 255), 245, a));
-            coreDot.Freeze();
-            dc.DrawEllipse(coreDot, null, new Point(cx, cy), curR * 0.085, curR * 0.085);
-        }
-
-        private static void DrawGyroEllipse(DrawingContext dc, double cx, double cy, double rx, double ry, double tiltDeg, double orbitRad, Color ringColor, double thickness, Color nodeColor, double nodeR)
-        {
-            dc.PushTransform(new RotateTransform(tiltDeg, cx, cy));
-            Pen p = new Pen(new SolidColorBrush(ringColor), thickness);
-            p.Freeze();
-            dc.DrawEllipse(null, p, new Point(cx, cy), rx, ry);
-
-            double nx = cx + Math.Cos(orbitRad) * rx;
-            double ny = cy + Math.Sin(orbitRad) * ry;
-            SolidColorBrush nb = new SolidColorBrush(nodeColor);
-            nb.Freeze();
-            dc.DrawEllipse(nb, null, new Point(nx, ny), nodeR, nodeR);
-            dc.Pop();
-        }
-
-        private static void DrawPolygonRing(DrawingContext dc, double cx, double cy, double r, int sides, double offsetDeg, Color color, double thickness)
-        {
-            Pen p = new Pen(new SolidColorBrush(color), thickness);
-            p.Freeze();
-            StreamGeometry sg = new StreamGeometry();
-            using (StreamGeometryContext ctx = sg.Open())
-            {
-                for (int i = 0; i < sides; i++)
-                {
-                    double rad = (offsetDeg + i * (360.0 / sides)) * Math.PI / 180.0;
-                    Point pt = new Point(cx + Math.Cos(rad) * r, cy + Math.Sin(rad) * r);
-                    if (i == 0) ctx.BeginFigure(pt, false, true);
-                    else ctx.LineTo(pt, true, false);
-                }
-            }
-            sg.Freeze();
-            dc.DrawGeometry(null, p, sg);
-        }
-
-        private static void DrawDiamond(DrawingContext dc, double cx, double cy, double halfSize, Color color)
-        {
-            SolidColorBrush b = new SolidColorBrush(color);
-            b.Freeze();
-            StreamGeometry sg = new StreamGeometry();
-            using (StreamGeometryContext ctx = sg.Open())
-            {
-                ctx.BeginFigure(new Point(cx, cy - halfSize), true, true);
-                ctx.LineTo(new Point(cx + halfSize, cy), true, false);
-                ctx.LineTo(new Point(cx, cy + halfSize), true, false);
-                ctx.LineTo(new Point(cx - halfSize, cy), true, false);
-            }
-            sg.Freeze();
-            dc.DrawGeometry(b, null, sg);
-        }
-
-        private static void DrawTickRing(DrawingContext dc, double cx, double cy, double rIn, double rOut, int count, double offsetDeg, Color color, double thickness)
-        {
-            Pen p = new Pen(new SolidColorBrush(color), thickness);
-            p.Freeze();
-            for (int i = 0; i < count; i++)
-            {
-                double rad = (offsetDeg + i * (360.0 / count)) * Math.PI / 180.0;
-                double cos = Math.Cos(rad);
-                double sin = Math.Sin(rad);
-                bool major = (i % 6 == 0);
-                double ri = major ? rIn * 0.96 : rIn;
-                dc.DrawLine(p, new Point(cx + cos * ri, cy + sin * ri), new Point(cx + cos * rOut, cy + sin * rOut));
-            }
         }
 
         private static void DrawArcSegment(DrawingContext dc, double cx, double cy, double r, double degStart, double degEnd, Pen p)

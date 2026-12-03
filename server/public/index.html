@@ -416,7 +416,8 @@
     /* Tactical Holographic Boot HUD Overlay (PC Web & Galaxy S25+) */
     .boot-overlay {
       position: fixed; inset: 0; z-index: 9999;
-      background: radial-gradient(circle at 50% 35%, rgba(12, 24, 52, 0.96), rgba(4, 8, 18, 0.99));
+      background: radial-gradient(circle at 50% 36%, rgba(8, 18, 38, 0.86), rgba(3, 7, 15, 0.92));
+      backdrop-filter: blur(6px);
       opacity: 1; transition: opacity 0.42s ease;
       touch-action: manipulation; user-select: none;
     }
@@ -4207,8 +4208,15 @@ if (initTab === 'call_review') {
   }, 600);
 }
 
-// ===== Responsive 60fps Stark Tactical Holographic Boot HUD (Mobile & Web) =====
+// ===== Responsive 60fps Singularity Horizon HUD (Mobile & Web v3) =====
 let __bootHudState = { raf: 0, audio: null, envBuckets: null, cachedStatus: null, active: false };
+const __bootSparks = Array.from({ length: 55 }, (_, i) => ({
+  angle0: ((i * 137.5) % 360) * Math.PI / 180,
+  rNorm: 0.56 + ((i * 19) % 45) / 48,
+  speed: 1.6 + ((i * 7) % 15) * 0.21,
+  size: 1.0 + (i % 3) * 0.65,
+  gold: i % 3 !== 0,
+}));
 
 function drawHudChamferRect(ctx, x, y, w, h, cut) {
   const c = Math.min(cut, w * 0.35, h * 0.35);
@@ -4224,131 +4232,183 @@ function drawHudChamferRect(ctx, x, y, w, h, cut) {
   ctx.closePath();
 }
 
-function drawHudGyroHexCore(ctx, cx, cy, R, t, alpha, envLevel) {
-  const appear = Math.min(1, t / 0.55);
-  const ease = 1 - Math.pow(1 - appear, 3);
-  const r = R * (0.72 + 0.28 * ease);
-  const a = alpha * ease;
-  const T_LOCK = 2.20;
+function drawHudIgnitionBeam(ctx, w, cx, cy, R, t, alpha) {
+  const T_START = 0.08;
+  const T_CROSS = 0.54;
+  if (t < T_START || t > 1.25) return;
+  const shootP = 1 - Math.pow(1 - Math.min(1, (t - T_START) / (T_CROSS - T_START)), 4);
+  const headX = w * shootP;
+  let contractP = 0;
+  if (t > T_CROSS) {
+    const cp = Math.min(1, (t - T_CROSS) / 0.58);
+    contractP = cp < 0.5 ? 4 * cp * cp * cp : 1 - Math.pow(-2 * cp + 2, 3) / 2;
+  }
+  const x1 = (cx - R * 2.35) * contractP;
+  const x2 = headX - (headX - (cx + R * 2.35)) * contractP;
+  const beamA = alpha * (t <= 0.90 ? 1 : Math.max(0, 1 - (t - 0.90) / 0.35));
+  if (x2 <= x1 || beamA <= 0.01) return;
 
   ctx.save();
-  // Lock shockwave pulse
-  if (t >= T_LOCK && t <= T_LOCK + 0.55) {
-    const wp = (t - T_LOCK) / 0.55;
-    const we = 1 - Math.pow(1 - wp, 3);
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * (0.95 + 0.45 * we), 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(251,191,36,${(a * 0.78 * (1 - wp)).toFixed(3)})`;
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-  }
+  ctx.globalCompositeOperation = 'lighter';
+  const bloom = ctx.createLinearGradient(x1, cy, x2, cy);
+  bloom.addColorStop(0, 'rgba(56,189,248,0)');
+  bloom.addColorStop(0.28, `rgba(56,189,248,${(beamA * 0.48).toFixed(3)})`);
+  bloom.addColorStop(0.75, `rgba(165,243,252,${(beamA * 0.62).toFixed(3)})`);
+  bloom.addColorStop(1, 'rgba(56,189,248,0)');
+  ctx.fillStyle = bloom;
+  ctx.fillRect(x1, cy - 11, x2 - x1, 22);
 
-  // Outer 360 azimuth compass ring
-  ctx.beginPath();
-  ctx.arc(cx, cy, r * 1.04, 0, Math.PI * 2);
-  ctx.strokeStyle = `rgba(56,189,248,${(a * 0.38).toFixed(3)})`;
-  ctx.lineWidth = Math.max(0.8, r * 0.008);
+  ctx.beginPath(); ctx.moveTo(x1, cy); ctx.lineTo(x2, cy);
+  ctx.strokeStyle = `rgba(240,253,255,${(beamA * 0.96).toFixed(3)})`;
+  ctx.lineWidth = 2.6;
   ctx.stroke();
 
-  const rotComp = t * 10 * Math.PI / 180;
-  for (let i = 0; i < 72; i++) {
-    const ang = rotComp + (i * Math.PI * 2) / 72;
-    const ri = (i % 6 === 0) ? r * 0.92 : r * 0.96;
-    const ro = r * 1.02;
+  ctx.beginPath(); ctx.moveTo(x1 + (x2 - x1) * 0.15, cy + 1.5); ctx.lineTo(x2, cy + 1.5);
+  ctx.strokeStyle = `rgba(251,191,36,${(beamA * 0.68).toFixed(3)})`;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  if (t <= T_CROSS + 0.12) {
+    const orbA = beamA * Math.max(0, 1 - Math.max(0, t - T_CROSS) / 0.12);
+    const og = ctx.createRadialGradient(headX, cy, 0, headX, cy, 36);
+    og.addColorStop(0, `rgba(255,255,255,${orbA.toFixed(3)})`);
+    og.addColorStop(0.35, `rgba(253,230,138,${(orbA * 0.85).toFixed(3)})`);
+    og.addColorStop(0.7, `rgba(56,189,248,${(orbA * 0.35).toFixed(3)})`);
+    og.addColorStop(1, 'rgba(56,189,248,0)');
+    ctx.fillStyle = og;
+    ctx.beginPath(); ctx.ellipse(headX, cy, 40, 18, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawHudSingularityCore(ctx, cx, cy, R, t, alpha, envLevel) {
+  const T_BIRTH = 0.30;
+  if (t < T_BIRTH) return;
+  const birth = 1 - Math.pow(1 - Math.min(1, (t - T_BIRTH) / 0.62), 3);
+  const r = R * (0.25 + 0.75 * birth);
+  const a = alpha * birth;
+
+  ctx.save();
+  // Birth Shockwave Ring
+  if (t <= T_BIRTH + 0.65) {
+    const wp = (t - T_BIRTH) / 0.65;
+    const we = 1 - Math.pow(1 - wp, 3);
     ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(ang) * ri, cy + Math.sin(ang) * ri);
-    ctx.lineTo(cx + Math.cos(ang) * ro, cy + Math.sin(ang) * ro);
-    ctx.strokeStyle = `rgba(165,243,252,${(a * (i % 6 === 0 ? 0.62 : 0.35)).toFixed(3)})`;
-    ctx.lineWidth = Math.max(0.8, r * 0.008);
+    ctx.arc(cx, cy, R * (0.45 + 1.25 * we), 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(251,191,36,${(a * 0.78 * (1 - wp)).toFixed(3)})`;
+    ctx.lineWidth = 2.4;
     ctx.stroke();
   }
 
-  // 4 Stark Gold Mechanical Caliper Clamps
-  const snapP = t < T_LOCK ? 0 : (1 - Math.pow(1 - Math.min(1, (t - T_LOCK) / 0.25), 3));
-  const clampR = r * (1.22 - 0.16 * snapP);
-  ctx.strokeStyle = `rgba(251,191,36,${(a * (snapP > 0.5 ? 0.92 : 0.55)).toFixed(3)})`;
-  ctx.lineWidth = Math.max(2, r * 0.024);
-  for (const deg of [45, 135, 225, 315]) {
+  // Voice-Reactive Gravitational Ripples
+  if (envLevel > 0.12) {
+    const rp = (t * 1.6) % 1;
     ctx.beginPath();
-    ctx.arc(cx, cy, clampR, (deg - 11) * Math.PI / 180, (deg + 11) * Math.PI / 180);
+    ctx.arc(cx, cy, r * (0.65 + 0.85 * rp), 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(165,243,252,${(a * envLevel * 0.55 * (1 - rp)).toFixed(3)})`;
+    ctx.lineWidth = 1.4;
     ctx.stroke();
   }
 
-  // Dual Tilted 3D Gyroscope Ellipses + Orbiting Nodes
-  const gyros = [
-    { rx: r * 0.88, ry: r * 0.35, tilt: (32 + Math.sin(t * 0.6) * 4) * Math.PI / 180, orb: t * 1.85, col: '129,140,248', node: '#a5f3fc' },
-    { rx: r * 0.88, ry: r * 0.35, tilt: (-32 + Math.cos(t * 0.6) * 4) * Math.PI / 180, orb: -t * 1.55 + 1.8, col: '56,189,248', node: '#fbbf24' },
-  ];
-  for (const g of gyros) {
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(g.tilt);
-    ctx.beginPath();
-    ctx.ellipse(0, 0, g.rx, g.ry, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(${g.col},${(a * 0.72).toFixed(3)})`;
-    ctx.lineWidth = Math.max(1.1, r * 0.014);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(Math.cos(g.orb) * g.rx, Math.sin(g.orb) * g.ry, Math.max(2.2, r * 0.028), 0, Math.PI * 2);
-    ctx.fillStyle = g.node;
-    ctx.fill();
-    ctx.restore();
-  }
+  // Lensing Halo Glow + Swirling Relativistic Gargantua Strands
+  ctx.globalCompositeOperation = 'lighter';
+  const glowR = r * (1.28 + envLevel * 0.22);
+  const bg = ctx.createRadialGradient(cx, cy, r * 0.25, cx, cy, glowR);
+  bg.addColorStop(0, `rgba(253,230,138,${(a * 0.45).toFixed(3)})`);
+  bg.addColorStop(0.55, `rgba(56,189,248,${(a * 0.34).toFixed(3)})`);
+  bg.addColorStop(1, 'rgba(56,189,248,0)');
+  ctx.fillStyle = bg;
+  ctx.beginPath(); ctx.arc(cx, cy, glowR, 0, Math.PI * 2); ctx.fill();
 
-  // Double Counter-Rotating Hexagons
-  const hexSpecs = [
-    { rad: r * 0.58, rot: t * 24 * Math.PI / 180, col: '56,189,248', w: Math.max(1.2, r * 0.014) },
-    { rad: r * 0.44, rot: (-t * 36 + 30) * Math.PI / 180, col: '129,140,248', w: Math.max(1, r * 0.011) },
-  ];
-  for (const hs of hexSpecs) {
-    ctx.beginPath();
-    for (let i = 0; i < 6; i++) {
-      const ang = hs.rot + (i * Math.PI) / 3;
-      const px = cx + Math.cos(ang) * hs.rad;
-      const py = cy + Math.sin(ang) * hs.rad;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.strokeStyle = `rgba(${hs.col},${(a * 0.76).toFixed(3)})`;
-    ctx.lineWidth = hs.w;
-    ctx.stroke();
-  }
-
-  // 36-Bar Radial Voice-Synced Equalizer
-  const barIn = r * 0.24;
-  const vBoost = envLevel * (0.20 + 0.06 * Math.sin(t * 18));
   ctx.lineCap = 'round';
-  for (let i = 0; i < 36; i++) {
-    const rad = (i * 10 - t * 20) * Math.PI / 180;
-    const wave = 0.04 + 0.03 * Math.sin(t * 7.5 + i * 0.75);
-    const lenNorm = wave + vBoost * (0.65 + 0.35 * Math.abs(Math.sin(i * 1.3 + t * 14)));
-    const barOut = barIn + r * Math.min(0.26, lenNorm);
-    const goldTip = envLevel > 0.22 && (i % 4 === 0);
+  for (let i = 0; i < 22; i++) {
+    const sn = i / 21;
+    const sr = r * (0.50 + 0.44 * sn);
+    const gold = (i % 3 === 1 || i % 5 === 0);
+    const speed = (gold ? 95 : 125) * (1.15 - 0.35 * sn);
+    const startRad = (t * speed + i * 47) * Math.PI / 180;
+    const sweepRad = (115 + (i % 4) * 32) * Math.PI / 180;
+    const sa = Math.min(1, (0.42 + (1 - sn) * 0.48 + envLevel * 0.16) * a);
     ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(rad) * barIn, cy + Math.sin(rad) * barIn);
-    ctx.lineTo(cx + Math.cos(rad) * barOut, cy + Math.sin(rad) * barOut);
-    ctx.strokeStyle = goldTip ? `rgba(251,191,36,${(a * 0.92).toFixed(3)})` : `rgba(165,243,252,${(a * 0.78).toFixed(3)})`;
-    ctx.lineWidth = Math.max(1.3, r * 0.015);
+    ctx.arc(cx, cy, sr, startRad, startRad + sweepRad);
+    ctx.strokeStyle = gold ? `rgba(251,191,36,${sa.toFixed(3)})` : `rgba(56,189,248,${sa.toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.0, r * (0.013 + (1 - sn) * 0.018));
     ctx.stroke();
   }
 
-  // Pulsing Plasma Core Orb
-  const corePulse = 0.85 + 0.15 * Math.sin(t * 4.5) + envLevel * 0.22;
-  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 0.28 * corePulse);
-  grad.addColorStop(0, `rgba(255,255,255,${a.toFixed(3)})`);
-  grad.addColorStop(0.35, `rgba(56,189,248,${(a * 0.85).toFixed(3)})`);
-  grad.addColorStop(0.7, `rgba(129,140,248,${(a * 0.32).toFixed(3)})`);
-  grad.addColorStop(1, 'rgba(56,189,248,0)');
-  ctx.fillStyle = grad;
+  // Tilted Swirling Accretion Disk (-13 deg) + Orbiting Photon Sparks
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-13 * Math.PI / 180);
+  for (let i = 0; i < 14; i++) {
+    const dn = i / 13;
+    const gold = i % 3 === 0;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * (0.98 + dn * 0.62), r * (0.20 + dn * 0.19), 0, 0, Math.PI * 2);
+    ctx.strokeStyle = gold ? `rgba(251,191,36,${(a * (0.55 - dn * 0.32)).toFixed(3)})` : `rgba(165,243,252,${(a * (0.55 - dn * 0.32)).toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.9, r * 0.015);
+    ctx.stroke();
+  }
+  for (const sp of __bootSparks) {
+    const ang = sp.angle0 + t * sp.speed;
+    ctx.beginPath();
+    ctx.arc(Math.cos(ang) * (r * sp.rNorm), Math.sin(ang) * (r * sp.rNorm * 0.30), sp.size, 0, Math.PI * 2);
+    ctx.fillStyle = sp.gold ? `rgba(253,230,138,${(a * 0.88).toFixed(3)})` : `rgba(165,243,252,${(a * 0.88).toFixed(3)})`;
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Pure Pitch-Black Event Horizon Void (normal compositing) + Photon Ring
+  ctx.globalCompositeOperation = 'source-over';
+  const voidR = r * 0.455;
   ctx.beginPath();
-  ctx.arc(cx, cy, r * 0.28 * corePulse, 0, Math.PI * 2);
+  ctx.arc(cx, cy, voidR, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(1,3,8,${a.toFixed(3)})`;
   ctx.fill();
 
+  ctx.globalCompositeOperation = 'lighter';
   ctx.beginPath();
-  ctx.arc(cx, cy, r * 0.085, 0, Math.PI * 2);
-  ctx.fillStyle = `rgba(255,255,255,${(a * 0.95).toFixed(3)})`;
-  ctx.fill();
+  ctx.arc(cx, cy, voidR * 1.03, 0, Math.PI * 2);
+  ctx.strokeStyle = `rgba(255,248,225,${(a * 0.92).toFixed(3)})`;
+  ctx.lineWidth = Math.max(1.4, r * (0.018 + envLevel * 0.016));
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, voidR * 1.08, 0, Math.PI * 2);
+  ctx.strokeStyle = `rgba(0,229,255,${(a * 0.72).toFixed(3)})`;
+  ctx.lineWidth = Math.max(1.0, r * 0.012);
+  ctx.stroke();
+
+  // Equatorial Anamorphic Lens Flare Blade + Relativistic Pinch Hotspots
+  const flareHalfW = r * (2.25 + envLevel * 0.80);
+  const flareH = Math.max(4, r * (0.068 + envLevel * 0.032));
+  const fg = ctx.createLinearGradient(cx - flareHalfW, cy, cx + flareHalfW, cy);
+  fg.addColorStop(0, 'rgba(56,189,248,0)');
+  fg.addColorStop(0.25, `rgba(56,189,248,${(a * 0.68).toFixed(3)})`);
+  fg.addColorStop(0.5, `rgba(240,253,255,${(a * 0.96).toFixed(3)})`);
+  fg.addColorStop(0.75, `rgba(56,189,248,${(a * 0.68).toFixed(3)})`);
+  fg.addColorStop(1, 'rgba(56,189,248,0)');
+  ctx.fillStyle = fg;
+  ctx.fillRect(cx - flareHalfW, cy - flareH * 0.5, flareHalfW * 2, flareH);
+
+  ctx.beginPath();
+  ctx.moveTo(cx - flareHalfW * 0.92, cy);
+  ctx.lineTo(cx + flareHalfW * 0.92, cy);
+  ctx.strokeStyle = `rgba(255,255,255,${(a * 0.88).toFixed(3)})`;
+  ctx.lineWidth = Math.max(1.0, r * 0.012);
+  ctx.stroke();
+
+  const pinchX = voidR * 1.08;
+  for (const dir of [-1, 1]) {
+    const px = cx + dir * pinchX;
+    const pg = ctx.createRadialGradient(px, cy, 0, px, cy, r * 0.16);
+    pg.addColorStop(0, `rgba(255,255,255,${a.toFixed(3)})`);
+    pg.addColorStop(0.35, `rgba(253,230,138,${(a * 0.85).toFixed(3)})`);
+    pg.addColorStop(0.7, `rgba(56,189,248,${(a * 0.42).toFixed(3)})`);
+    pg.addColorStop(1, 'rgba(251,191,36,0)');
+    ctx.fillStyle = pg;
+    ctx.beginPath(); ctx.ellipse(px, cy, r * 0.16, r * 0.10, 0, 0, Math.PI * 2); ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -4397,9 +4457,9 @@ async function playJarvisBootHud({ manual = false } = {}) {
     audio.play().catch(() => {});
   } catch {}
 
-  const T_DURATION = 7.85;
-  const T_FADE = 7.35;
-  const T_LOCK = 2.20;
+  const T_DURATION = 8.85;
+  const T_FADE = 8.30;
+  const T_WINGS = 0.62;
   const startMs = performance.now();
   let closing = false;
 
@@ -4449,44 +4509,16 @@ async function playJarvisBootHud({ manual = false } = {}) {
       if (idx >= 0 && idx < envArr.length) envLevel = envArr[idx] / 100;
     }
 
-    // Subtle coordinate grid
-    ctx.strokeStyle = `rgba(56,189,248,${(alpha * 0.06).toFixed(3)})`;
-    ctx.lineWidth = 1;
-    const step = isCompact ? 48 : 64;
-    for (let gx = step; gx < w; gx += step) {
-      ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
-    }
-    for (let gy = step; gy < h; gy += step) {
-      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
-    }
-
-    // Initial laser scan sweep (0.0s .. 1.15s)
-    if (t <= 1.15) {
-      const sp = t / 1.15;
-      const se = sp < 0.5 ? 4 * sp * sp * sp : 1 - Math.pow(-2 * sp + 2, 3) / 2;
-      const sy = h * se;
-      const sa = alpha * Math.sin(Math.PI * sp);
-      const lg = ctx.createLinearGradient(0, Math.max(0, sy - 64), 0, sy);
-      lg.addColorStop(0, 'rgba(56,189,248,0)');
-      lg.addColorStop(1, `rgba(56,189,248,${(sa * 0.25).toFixed(3)})`);
-      ctx.fillStyle = lg;
-      ctx.fillRect(0, Math.max(0, sy - 64), w, 64);
-      ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(w, sy);
-      ctx.strokeStyle = `rgba(165,243,252,${(sa * 0.88).toFixed(3)})`;
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-    }
-
-    // Visor Corner Brackets
-    const m = isCompact ? 14 : 30;
-    const arm = isCompact ? 22 : 36;
-    ctx.strokeStyle = `rgba(56,189,248,${(alpha * 0.72).toFixed(3)})`;
-    ctx.lineWidth = 1.5;
+    // Corner tactical brackets
+    const m = isCompact ? 14 : 28;
+    const arm = isCompact ? 20 : 32;
+    ctx.strokeStyle = `rgba(56,189,248,${(alpha * 0.55).toFixed(3)})`;
+    ctx.lineWidth = 1.4;
     const corners = [
-      [[m, m + arm], [m, m + 6], [m + 6, m], [m + arm, m]],
-      [[w - m - arm, m], [w - m - 6, m], [w - m, m + 6], [w - m, m + arm]],
-      [[m, h - m - arm], [m, h - m - 6], [m + 6, h - m], [m + arm, h - m]],
-      [[w - m - arm, h - m], [w - m - 6, h - m], [w - m, h - m - 6], [w - m, h - m - arm]],
+      [[m, m + arm], [m, m], [m + arm, m]],
+      [[w - m - arm, m], [w - m, m], [w - m, m + arm]],
+      [[m, h - m - arm], [m, h - m], [m + arm, h - m]],
+      [[w - m - arm, h - m], [w - m, h - m], [w - m, h - m - arm]],
     ];
     for (const pts of corners) {
       ctx.beginPath();
@@ -4503,254 +4535,341 @@ async function playJarvisBootHud({ manual = false } = {}) {
     const dateLine = `${now.getFullYear()}.${pad2(now.getMonth() + 1)}.${pad2(now.getDate())} (${koDays[now.getDay()]})`;
 
     const mods = [
-      { code: 'M-01', name: 'GEMINI LIVE · VOICE', badge: 'ONLINE', ratio: 1, col: '#38bdf8' },
-      { code: 'M-02', name: 'HERMES AI CORE', badge: st.hermes || 'ONLINE', ratio: 1, col: '#818cf8' },
-      { code: 'M-03', name: 'CLAUDE PEER MESH', badge: st.claudeLabel || 'ACTIVE', ratio: 0.94, col: '#a5f3fc' },
-      { code: 'M-04', name: 'NETWORK DRIVE VAULT', badge: st.nas || 'CONNECTED', ratio: st.nas === 'CONNECTED' ? 1 : 0.45, col: st.nas === 'CONNECTED' ? '#34d399' : '#fbbf24' },
-      { code: 'M-05', name: 'HOST RAM · DISK', badge: `${st.memUsedGb}/${st.memTotalGb}G`, ratio: st.memTotalGb ? Math.min(1, st.memUsedGb / st.memTotalGb) : 0.5, col: '#fbbf24' },
+      { name: 'GEMINI LIVE', badge: 'ONLINE', ratio: 1, gold: false },
+      { name: 'WHISPER STT', badge: st.whisper || 'READY', ratio: 0.96, gold: true },
+      { name: 'HERMES CORE', badge: st.hermes || 'ONLINE', ratio: 1, gold: false },
+      { name: 'CLAUDE MESH', badge: st.claudeLabel || 'ACTIVE', ratio: 0.94, gold: false },
+      { name: 'NETWORK NAS (Z:)', badge: st.nas || 'CONNECTED', ratio: st.nas === 'CONNECTED' ? 1 : 0.45, gold: true },
     ];
 
     if (isCompact) {
-      // Top telemetry bar below skip button
-      ctx.font = '600 10.5px Consolas, monospace';
-      ctx.fillStyle = `rgba(56,189,248,${(alpha * 0.9).toFixed(3)})`;
-      ctx.fillText('J.A.R.V.I.S. // MOBILE LINK', m + 8, 56);
-      ctx.fillStyle = `rgba(251,191,36,${(alpha * 0.95).toFixed(3)})`;
-      const cText = `${chronoMain}.${ms2}  ${dateLine}`;
-      ctx.fillText(cText, w - m - 8 - ctx.measureText(cText).width, 56);
-
-      const coreR = Math.max(70, Math.min(w * 0.23, h * 0.135));
+      const coreR = Math.max(66, Math.min(w * 0.22, h * 0.132));
       const coreCx = w * 0.5;
-      const coreCy = Math.max(66 + coreR + 18, h * 0.275);
-      drawHudGyroHexCore(ctx, coreCx, coreCy, coreR, t, alpha, envLevel);
+      const coreCy = Math.max(64 + coreR + 18, h * 0.28);
 
-      // Center Diamond + Branding + Greeting
-      const cmdY = coreCy + coreR + 18;
-      ctx.strokeStyle = `rgba(251,191,36,${(alpha * 0.78).toFixed(3)})`;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.moveTo(coreCx - 110, cmdY); ctx.lineTo(coreCx - 14, cmdY); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(coreCx + 14, cmdY); ctx.lineTo(coreCx + 110, cmdY); ctx.stroke();
-      ctx.fillStyle = `rgba(251,191,36,${(alpha * 0.95).toFixed(3)})`;
-      ctx.beginPath(); ctx.moveTo(coreCx, cmdY - 5); ctx.lineTo(coreCx + 5, cmdY); ctx.lineTo(coreCx, cmdY + 5); ctx.lineTo(coreCx - 5, cmdY); ctx.closePath(); ctx.fill();
+      // Act 1: Left-to-Right Horizon Beam -> Act 2: Singularity Core
+      drawHudIgnitionBeam(ctx, w, coreCx, coreCy, coreR, t, alpha);
+      drawHudSingularityCore(ctx, coreCx, coreCy, coreR, t, alpha, envLevel);
 
-      ctx.textAlign = 'center';
-      ctx.font = '700 24px "Malgun Gothic", sans-serif';
-      ctx.fillStyle = `rgba(240,249,255,${alpha.toFixed(3)})`;
-      ctx.fillText('J . A . R . V . I . S .', coreCx, cmdY + 32);
+      // Act 3: Aerospace Top Heading Compass + Lower Bento Deck unfolding after wings time
+      if (t >= T_WINGS) {
+        const unfold = 1 - Math.pow(1 - Math.min(1, (t - T_WINGS) / 0.50), 3);
+        const wa = alpha * unfold;
 
-      ctx.font = '500 11px "Malgun Gothic", sans-serif';
-      ctx.fillStyle = `rgba(165,243,252,${(alpha * 0.85).toFixed(3)})`;
-      ctx.fillText(st.subtitle || '나만의 AI 비서', coreCx, cmdY + 50);
+        ctx.font = '600 10.5px Consolas, monospace';
+        ctx.fillStyle = `rgba(56,189,248,${(wa * 0.92).toFixed(3)})`;
+        ctx.fillText('SINGULARITY // HORIZON', m + 6, 54);
+        ctx.fillStyle = `rgba(251,191,36,${(wa * 0.95).toFixed(3)})`;
+        const cText = `${chronoMain}.${ms2}  ${dateLine}`;
+        ctx.fillText(cText, w - m - 6 - ctx.measureText(cText).width, 54);
 
-      if (t >= 2.25) {
-        const gp = Math.min(1, (t - 2.25) / 0.45);
-        const ge = 1 - Math.pow(1 - gp, 3);
-        const ga = alpha * ge;
-        const pw = Math.min(w - 40, 310);
-        const py = cmdY + 62 + (1 - ge) * 8;
-        drawHudChamferRect(ctx, coreCx - pw * 0.5, py, pw, 40, 9);
-        ctx.fillStyle = `rgba(10,20,40,${(ga * 0.82).toFixed(3)})`;
-        ctx.fill();
-        ctx.strokeStyle = `rgba(251,191,36,${(ga * 0.82).toFixed(3)})`;
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        ctx.font = '700 17px "Malgun Gothic", sans-serif';
-        ctx.fillStyle = `rgba(248,250,252,${ga.toFixed(3)})`;
-        ctx.fillText(`어서 오십시오, ${st.ownerTitle || '보스'}`, coreCx, py + 26);
-      }
-      ctx.textAlign = 'left';
+        const cmdY = coreCy + coreR + 16;
+        ctx.textAlign = 'center';
+        ctx.font = '700 24px "Malgun Gothic", sans-serif';
+        ctx.fillStyle = `rgba(240,249,255,${wa.toFixed(3)})`;
+        ctx.fillText('J . A . R . V . I . S .', coreCx, cmdY + 24);
 
-      // Lower Bento Deck: 3 Mission Stat Tiles + 5 Compact Module Bars
-      const deckW = Math.min(w - 32, 410);
-      const deckX = (w - deckW) * 0.5;
-      const deckTop = Math.min(h - 242, cmdY + 116);
-      const tileGap = 7;
-      const tileW = (deckW - tileGap * 2) / 3;
-      const tiles = [
-        { label: '오늘 일정', val: st.todayEvents || 0, col: '#38bdf8' },
-        { label: '진행 할 일', val: st.activeTodos || 0, col: '#818cf8' },
-        { label: '통화결산', val: st.pendingCalls || 0, col: (st.pendingCalls || 0) > 0 ? '#fbbf24' : '#34d399' },
-      ];
-      for (let i = 0; i < 3; i++) {
-        const tp = Math.max(0, Math.min(1, (t - (0.55 + i * 0.18)) / 0.3));
-        if (tp <= 0) continue;
-        const ta = alpha * (1 - Math.pow(1 - tp, 3));
-        const tx = deckX + i * (tileW + tileGap);
-        drawHudChamferRect(ctx, tx, deckTop, tileW, 50, 7);
-        ctx.fillStyle = `rgba(11,19,36,${(ta * 0.78).toFixed(3)})`;
-        ctx.fill();
-        ctx.strokeStyle = tiles[i].col;
-        ctx.globalAlpha = ta * 0.55;
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-        ctx.font = '600 10.5px "Malgun Gothic", sans-serif';
-        ctx.fillStyle = `rgba(148,163,184,${ta.toFixed(3)})`;
-        ctx.fillText(tiles[i].label, tx + 9, deckTop + 17);
-        ctx.font = '700 16px Consolas, "Malgun Gothic", sans-serif';
-        ctx.fillStyle = tiles[i].col;
-        ctx.globalAlpha = ta;
-        ctx.fillText(`${tiles[i].val}건`, tx + 9, deckTop + 39);
-        ctx.globalAlpha = 1;
-      }
+        const fg = ctx.createLinearGradient(coreCx - 110, cmdY + 34, coreCx + 110, cmdY + 34);
+        fg.addColorStop(0, 'rgba(56,189,248,0)');
+        fg.addColorStop(0.5, `rgba(165,243,252,${(wa * 0.85).toFixed(3)})`);
+        fg.addColorStop(1, 'rgba(56,189,248,0)');
+        ctx.fillStyle = fg;
+        ctx.fillRect(coreCx - 110, cmdY + 33, 220, 1.8);
 
-      const rowStart = deckTop + 58;
-      const rowH = 29;
-      const rowGap = 5;
-      for (let i = 0; i < mods.length; i++) {
-        const ms = 0.25 + i * 0.22;
-        if (t < ms) continue;
-        const mp = Math.min(1, (t - ms) / 0.30);
-        const me = 1 - Math.pow(1 - mp, 3);
-        const ma = alpha * me;
-        const barRatio = mods[i].ratio * Math.min(1, (t - ms) / 0.42);
-        const ry = rowStart + i * (rowH + rowGap);
-        if (ry + rowH > h - 18) break;
+        if (t >= 1.45) {
+          const gp = Math.min(1, (t - 1.45) / 0.45);
+          const ge = 1 - Math.pow(1 - gp, 3);
+          const ga = alpha * ge;
+          const pw = Math.min(w - 36, 326);
+          const py = cmdY + 42 + (1 - ge) * 8;
+          drawHudChamferRect(ctx, coreCx - pw * 0.5, py, pw, 38, 9);
+          ctx.fillStyle = `rgba(8,17,34,${(ga * 0.84).toFixed(3)})`;
+          ctx.fill();
+          ctx.strokeStyle = `rgba(251,191,36,${(ga * 0.85).toFixed(3)})`;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.font = '700 15.5px "Malgun Gothic", sans-serif';
+          ctx.fillStyle = `rgba(248,250,252,${ga.toFixed(3)})`;
+          ctx.fillText(`어서 오십시오, ${st.ownerTitle || '보스'}`, coreCx, py + 24);
+        }
+        ctx.textAlign = 'left';
 
-        drawHudChamferRect(ctx, deckX, ry, deckW, rowH, 6);
-        ctx.fillStyle = `rgba(11,19,36,${(ma * 0.72).toFixed(3)})`;
-        ctx.fill();
-        ctx.strokeStyle = `rgba(56,189,248,${(ma * 0.35).toFixed(3)})`;
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
+        const deckW = Math.min(w - 30, 410);
+        const deckX = (w - deckW) * 0.5;
+        const deckTop = Math.min(h - 262, cmdY + 92);
+        const tileGap = 7;
+        const tileW = (deckW - tileGap * 2) / 3;
+        const tiles = [
+          { label: '오늘 일정', val: st.todayEvents || 0, col: '#38bdf8' },
+          { label: '진행 할 일', val: st.activeTodos || 0, col: '#fbbf24' },
+          { label: '통화결산', val: st.pendingCalls || 0, col: (st.pendingCalls || 0) > 0 ? '#fbbf24' : '#34d399' },
+        ];
+        for (let i = 0; i < 3; i++) {
+          const tx = deckX + i * (tileW + tileGap);
+          drawHudChamferRect(ctx, tx, deckTop, tileW, 48, 7);
+          ctx.fillStyle = `rgba(6,13,26,${(wa * 0.82).toFixed(3)})`;
+          ctx.fill();
+          ctx.strokeStyle = tiles[i].col;
+          ctx.globalAlpha = wa * 0.58;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.font = '600 10px "Malgun Gothic", sans-serif';
+          ctx.fillStyle = `rgba(148,163,184,${wa.toFixed(3)})`;
+          ctx.fillText(tiles[i].label, tx + 9, deckTop + 17);
+          ctx.font = '700 15.5px Consolas, "Malgun Gothic", sans-serif';
+          ctx.fillStyle = tiles[i].col;
+          ctx.globalAlpha = wa;
+          ctx.fillText(`${tiles[i].val}건`, tx + 9, deckTop + 37);
+          ctx.globalAlpha = 1;
+        }
 
-        ctx.font = '600 10.5px Consolas, "Malgun Gothic", sans-serif';
-        ctx.fillStyle = `rgba(226,232,240,${ma.toFixed(3)})`;
-        ctx.fillText(`${mods[i].code}  ${mods[i].name}`, deckX + 10, ry + 13);
+        // Compact 24-Bar Acoustic Wave strip
+        const waveY = deckTop + 56;
+        const barW = deckW / 24;
+        for (let b = 0; b < 24; b++) {
+          const idle = 0.16 + 0.12 * Math.sin(t * 5 + b * 0.6);
+          const vBar = envLevel * (0.45 + 0.55 * Math.abs(Math.sin(b * 0.85 + t * 13)));
+          const bh = Math.max(2.5, 16 * Math.min(1, idle + vBar));
+          ctx.fillStyle = b % 4 === 0 ? `rgba(251,191,36,${(wa * 0.88).toFixed(3)})` : `rgba(56,189,248,${(wa * 0.84).toFixed(3)})`;
+          ctx.fillRect(deckX + b * barW, waveY + 18 - bh, Math.max(2, barW - 3), bh);
+        }
 
-        ctx.fillStyle = mods[i].col;
-        ctx.globalAlpha = ma;
-        const bw = ctx.measureText(mods[i].badge).width;
-        ctx.fillText(mods[i].badge, deckX + deckW - 10 - bw, ry + 13);
-        ctx.globalAlpha = 1;
+        const rowStart = waveY + 26;
+        const rowH = 29;
+        const rowGap = 5;
+        for (let i = 0; i < mods.length; i++) {
+          const mp = 1 - Math.pow(1 - Math.min(1, Math.max(0, t - (T_WINGS + 0.08 + i * 0.12)) / 0.45), 3);
+          const pct = Math.round(mods[i].ratio * mp * 100);
+          const col = mods[i].gold ? '#fbbf24' : '#38bdf8';
+          const ry = rowStart + i * (rowH + rowGap);
+          if (ry + rowH > h - 14) break;
+          drawHudChamferRect(ctx, deckX, ry, deckW, rowH, 6);
+          ctx.fillStyle = `rgba(6,13,26,${(wa * 0.78).toFixed(3)})`;
+          ctx.fill();
+          ctx.strokeStyle = `rgba(56,189,248,${(wa * 0.36).toFixed(3)})`;
+          ctx.stroke();
 
-        ctx.fillStyle = `rgba(30,41,59,${(ma * 0.85).toFixed(3)})`;
-        ctx.fillRect(deckX + 10, ry + 20, deckW - 20, 3.5);
-        ctx.fillStyle = mods[i].col;
-        ctx.globalAlpha = ma;
-        ctx.fillRect(deckX + 10, ry + 20, Math.max(4, (deckW - 20) * barRatio), 3.5);
-        ctx.globalAlpha = 1;
+          ctx.font = '600 10px Consolas, "Malgun Gothic", sans-serif';
+          ctx.fillStyle = `rgba(226,232,240,${wa.toFixed(3)})`;
+          ctx.fillText(mods[i].name, deckX + 10, ry + 13);
+          ctx.fillStyle = col;
+          ctx.globalAlpha = wa;
+          const bStr = `${mods[i].badge} · ${pct}%`;
+          ctx.fillText(bStr, deckX + deckW - 10 - ctx.measureText(bStr).width, ry + 13);
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = `rgba(30,41,59,${(wa * 0.85).toFixed(3)})`;
+          ctx.fillRect(deckX + 10, ry + 20, deckW - 20, 3.5);
+          ctx.fillStyle = col;
+          ctx.globalAlpha = wa;
+          ctx.fillRect(deckX + 10, ry + 20, Math.max(4, (deckW - 20) * mods[i].ratio * mp), 3.5);
+          ctx.globalAlpha = 1;
+        }
       }
     } else {
-      // Wide Desktop / Tablet Landscape Tactical Layout
-      const coreR = Math.max(110, Math.min(175, Math.min(w, h) * 0.165));
+      const coreR = Math.max(110, Math.min(175, Math.min(w, h) * 0.17));
       const coreCx = w * 0.5;
-      const coreCy = h * 0.41;
-      drawHudGyroHexCore(ctx, coreCx, coreCy, coreR, t, alpha, envLevel);
+      const coreCy = h * 0.43;
 
-      // Left Wing Telemetry Cards
-      const wingW = Math.min(310, w * 0.25);
-      const lx = 50;
-      const lStart = Math.max(84, h * 0.5 - 165);
-      ctx.font = '600 11.5px Consolas, monospace';
-      ctx.fillStyle = `rgba(251,191,36,${(alpha * 0.95).toFixed(3)})`;
-      ctx.fillText('SUBSYSTEM DIAGNOSTICS // LIVE', lx, lStart - 12);
-      for (let i = 0; i < mods.length; i++) {
-        const ms = 0.25 + i * 0.22;
-        if (t < ms) continue;
-        const mp = Math.min(1, (t - ms) / 0.30);
-        const ma = alpha * (1 - Math.pow(1 - mp, 3));
-        const ry = lStart + i * 56;
-        drawHudChamferRect(ctx, lx, ry, wingW, 48, 8);
-        ctx.fillStyle = `rgba(11,19,36,${(ma * 0.75).toFixed(3)})`;
-        ctx.fill();
-        ctx.strokeStyle = `rgba(56,189,248,${(ma * 0.45).toFixed(3)})`;
-        ctx.lineWidth = 1;
-        ctx.stroke();
+      drawHudIgnitionBeam(ctx, w, coreCx, coreCy, coreR, t, alpha);
+      drawHudSingularityCore(ctx, coreCx, coreCy, coreR, t, alpha, envLevel);
 
-        ctx.font = '600 11.5px Consolas, "Malgun Gothic", sans-serif';
-        ctx.fillStyle = `rgba(226,232,240,${ma.toFixed(3)})`;
-        ctx.fillText(`${mods[i].code} ${mods[i].name}`, lx + 12, ry + 19);
-        ctx.fillStyle = mods[i].col;
-        ctx.globalAlpha = ma;
-        ctx.fillText(mods[i].badge, lx + wingW - 12 - ctx.measureText(mods[i].badge).width, ry + 19);
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = `rgba(30,41,59,${(ma * 0.8).toFixed(3)})`;
-        ctx.fillRect(lx + 12, ry + 31, wingW - 24, 4.5);
-        ctx.fillStyle = mods[i].col;
-        ctx.globalAlpha = ma;
-        ctx.fillRect(lx + 12, ry + 31, Math.max(4, (wingW - 24) * mods[i].ratio * Math.min(1, (t - ms) / 0.42)), 4.5);
-        ctx.globalAlpha = 1;
-      }
+      if (t >= T_WINGS) {
+        const unfold = 1 - Math.pow(1 - Math.min(1, (t - T_WINGS) / 0.52), 3);
+        const wa = alpha * unfold;
 
-      // Right Wing Chrono + Mission Cards
-      const rx = w - 50 - wingW;
-      const rStart = Math.max(84, h * 0.5 - 165);
-      drawHudChamferRect(ctx, rx, rStart, wingW, 106, 10);
-      ctx.fillStyle = `rgba(11,19,36,${(alpha * 0.78).toFixed(3)})`;
-      ctx.fill();
-      ctx.strokeStyle = `rgba(56,189,248,${(alpha * 0.55).toFixed(3)})`;
-      ctx.stroke();
-      ctx.font = '600 32px Consolas, monospace';
-      ctx.fillStyle = `rgba(248,250,252,${alpha.toFixed(3)})`;
-      ctx.fillText(chronoMain, rx + 16, rStart + 44);
-      const mainW = ctx.measureText(chronoMain).width;
-      ctx.font = '600 15px Consolas, monospace';
-      ctx.fillStyle = `rgba(251,191,36,${alpha.toFixed(3)})`;
-      ctx.fillText(`.${ms2}`, rx + 18 + mainW, rStart + 44);
-      ctx.font = '500 11.5px Consolas, "Malgun Gothic", sans-serif';
-      ctx.fillStyle = `rgba(165,243,252,${(alpha * 0.88).toFixed(3)})`;
-      ctx.fillText(`${dateLine} // KST`, rx + 16, rStart + 68);
-      ctx.fillStyle = t >= T_LOCK ? `rgba(52,211,153,${alpha.toFixed(3)})` : `rgba(251,191,36,${alpha.toFixed(3)})`;
-      ctx.fillText(t >= T_LOCK ? '◆ ALL SUBSYSTEMS NOMINAL' : '◇ CALIBRATING TELEMETRY...', rx + 16, rStart + 90);
-
-      const mTiles = [
-        { tag: 'TODAY SCHEDULE', label: '오늘 구글 일정', val: `${st.todayEvents || 0}건`, col: '#38bdf8' },
-        { tag: 'ACTIVE MISSIONS', label: '진행 중인 할 일', val: `${st.activeTodos || 0}건`, col: '#818cf8' },
-        { tag: 'CALL REVIEW QUEUE', label: '미확인 통화 결산', val: `${st.pendingCalls || 0}건`, col: (st.pendingCalls || 0) > 0 ? '#fbbf24' : '#34d399' },
-      ];
-      for (let i = 0; i < 3; i++) {
-        const ty = rStart + 118 + i * 64;
-        drawHudChamferRect(ctx, rx, ty, wingW, 56, 8);
-        ctx.fillStyle = `rgba(13,22,42,${(alpha * 0.75).toFixed(3)})`;
-        ctx.fill();
-        ctx.strokeStyle = mTiles[i].col;
-        ctx.globalAlpha = alpha * 0.55;
-        ctx.stroke();
-        ctx.globalAlpha = 1;
+        // Top Heading Scale (-60  -30  0  +30  +60)
+        const compY = Math.max(44, coreCy - coreR * 1.56);
+        const compW = 300;
+        ctx.strokeStyle = `rgba(56,189,248,${(wa * 0.48).toFixed(3)})`;
+        ctx.beginPath(); ctx.moveTo(coreCx - compW * 0.5, compY); ctx.lineTo(coreCx + compW * 0.5, compY); ctx.stroke();
+        const hdgs = ['-60', '-30', '0', '+30', '+60'];
         ctx.font = '500 9.5px Consolas, monospace';
-        ctx.fillStyle = `rgba(148,163,184,${alpha.toFixed(3)})`;
-        ctx.fillText(mTiles[i].tag, rx + 14, ty + 17);
-        ctx.font = '700 13px "Malgun Gothic", sans-serif';
-        ctx.fillStyle = `rgba(226,232,240,${alpha.toFixed(3)})`;
-        ctx.fillText(mTiles[i].label, rx + 14, ty + 39);
-        ctx.font = '700 18px "Malgun Gothic", sans-serif';
-        ctx.fillStyle = mTiles[i].col;
-        ctx.globalAlpha = alpha;
-        ctx.fillText(mTiles[i].val, rx + wingW - 14 - ctx.measureText(mTiles[i].val).width, ty + 37);
-        ctx.globalAlpha = 1;
-      }
+        for (let i = -12; i <= 12; i++) {
+          const tx = coreCx + i * (compW / 24);
+          const maj = i % 6 === 0;
+          ctx.beginPath(); ctx.moveTo(tx, compY); ctx.lineTo(tx, compY - (maj ? 8 : 4)); ctx.stroke();
+          if (maj) {
+            const lbl = hdgs[(i + 12) / 6];
+            ctx.fillStyle = `rgba(148,163,184,${(wa * 0.85).toFixed(3)})`;
+            ctx.fillText(lbl, tx - ctx.measureText(lbl).width * 0.5, compY - 12);
+          }
+        }
+        ctx.fillStyle = `rgba(251,191,36,${wa.toFixed(3)})`;
+        ctx.beginPath(); ctx.moveTo(coreCx - 5, compY + 3); ctx.lineTo(coreCx + 5, compY + 3); ctx.lineTo(coreCx, compY + 10); ctx.closePath(); ctx.fill();
 
-      // Center Commandplate
-      const cmdY = coreCy + coreR + 26;
-      ctx.strokeStyle = `rgba(251,191,36,${(alpha * 0.78).toFixed(3)})`;
-      ctx.beginPath(); ctx.moveTo(coreCx - 160, cmdY); ctx.lineTo(coreCx - 20, cmdY); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(coreCx + 20, cmdY); ctx.lineTo(coreCx + 160, cmdY); ctx.stroke();
-      ctx.fillStyle = `rgba(251,191,36,${alpha.toFixed(3)})`;
-      ctx.beginPath(); ctx.moveTo(coreCx, cmdY - 6); ctx.lineTo(coreCx + 6, cmdY); ctx.lineTo(coreCx, cmdY + 6); ctx.lineTo(coreCx - 6, cmdY); ctx.closePath(); ctx.fill();
+        const wingW = Math.min(310, w * 0.245);
+        const wingH = 368;
+        const wingTop = coreCy - wingH * 0.5;
+        const clipH = wingH * unfold;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, coreCy - clipH * 0.5 - 8, w, clipH + 16);
+        ctx.clip();
 
-      ctx.textAlign = 'center';
-      ctx.font = '700 32px "Malgun Gothic", sans-serif';
-      ctx.fillStyle = `rgba(240,249,255,${alpha.toFixed(3)})`;
-      ctx.fillText('J . A . R . V . I . S .', coreCx, cmdY + 42);
-      ctx.font = '500 12.5px "Malgun Gothic", sans-serif';
-      ctx.fillStyle = `rgba(165,243,252,${(alpha * 0.85).toFixed(3)})`;
-      ctx.fillText(st.subtitle || '나만의 AI 비서', coreCx, cmdY + 62);
-      if (t >= 2.25) {
-        const gp = Math.min(1, (t - 2.25) / 0.45);
-        const ge = 1 - Math.pow(1 - gp, 3);
-        const ga = alpha * ge;
-        const gy = cmdY + 78 + (1 - ge) * 10;
-        drawHudChamferRect(ctx, coreCx - 165, gy, 330, 48, 10);
-        ctx.fillStyle = `rgba(10,20,40,${(ga * 0.82).toFixed(3)})`;
+        // Warm Golden Arc Spines flanking Singularity
+        const spineR = coreR * 1.66;
+        ctx.strokeStyle = `rgba(251,191,36,${(wa * 0.78).toFixed(3)})`;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.arc(coreCx, coreCy, spineR, 146 * Math.PI / 180, 214 * Math.PI / 180); ctx.stroke();
+        ctx.beginPath(); ctx.arc(coreCx, coreCy, spineR, -34 * Math.PI / 180, 34 * Math.PI / 180); ctx.stroke();
+
+        // LEFT WING: CORE TELEMETRY
+        const lx = 42;
+        drawHudChamferRect(ctx, lx, wingTop, wingW, wingH, 11);
+        ctx.fillStyle = `rgba(6,13,26,${(wa * 0.80).toFixed(3)})`;
         ctx.fill();
-        ctx.strokeStyle = `rgba(251,191,36,${(ga * 0.85).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(56,189,248,${(wa * 0.48).toFixed(3)})`;
+        ctx.lineWidth = 1.1;
         ctx.stroke();
-        ctx.font = '700 22px "Malgun Gothic", sans-serif';
-        ctx.fillStyle = `rgba(248,250,252,${ga.toFixed(3)})`;
-        ctx.fillText(`어서 오십시오, ${st.ownerTitle || '보스'}`, coreCx, gy + 32);
+
+        ctx.font = '600 10.5px Consolas, monospace';
+        ctx.fillStyle = `rgba(165,243,252,${(wa * 0.92).toFixed(3)})`;
+        ctx.fillText('CORE TELEMETRY', lx + 14, wingTop + 22);
+        ctx.fillStyle = `rgba(56,189,248,${wa.toFixed(3)})`;
+        ctx.beginPath(); ctx.arc(lx + wingW - 28, wingTop + 18, 3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = `rgba(251,191,36,${wa.toFixed(3)})`;
+        ctx.beginPath(); ctx.arc(lx + wingW - 16, wingTop + 18, 3, 0, Math.PI * 2); ctx.fill();
+
+        let ry = wingTop + 46;
+        for (let i = 0; i < mods.length; i++) {
+          const mp = 1 - Math.pow(1 - Math.min(1, Math.max(0, t - (T_WINGS + 0.08 + i * 0.14)) / 0.48), 3);
+          const col = mods[i].gold ? '#fbbf24' : '#38bdf8';
+          const pct = Math.round(mods[i].ratio * mp * 100);
+          ctx.font = '500 10px Consolas, "Malgun Gothic", sans-serif';
+          ctx.fillStyle = `rgba(226,232,240,${wa.toFixed(3)})`;
+          ctx.fillText(mods[i].name, lx + 14, ry);
+          ctx.fillStyle = col;
+          ctx.globalAlpha = wa;
+          const bStr = `${mods[i].badge} · ${pct}%`;
+          ctx.fillText(bStr, lx + wingW - 14 - ctx.measureText(bStr).width, ry);
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = `rgba(30,41,59,${(wa * 0.8).toFixed(3)})`;
+          ctx.fillRect(lx + 14, ry + 7, wingW - 28, 4.5);
+          ctx.fillStyle = col;
+          ctx.globalAlpha = wa;
+          ctx.fillRect(lx + 14, ry + 7, Math.max(4, (wingW - 28) * mods[i].ratio * mp), 4.5);
+          ctx.globalAlpha = 1;
+          ry += 35;
+        }
+
+        // Acoustic Matrix + Host RAM
+        const eqBaseY = ry + 48;
+        const eqBarW = (wingW - 28) / 24;
+        ctx.font = '500 9.5px Consolas, monospace';
+        ctx.fillStyle = `rgba(148,163,184,${(wa * 0.85).toFixed(3)})`;
+        ctx.fillText('ACOUSTIC MATRIX', lx + 14, ry + 12);
+        for (let b = 0; b < 24; b++) {
+          const idle = 0.14 + 0.12 * Math.sin(t * 5 + b * 0.6);
+          const vBar = envLevel * (0.45 + 0.55 * Math.abs(Math.sin(b * 0.85 + t * 13)));
+          const bh = Math.max(3, 28 * Math.min(1, idle + vBar));
+          ctx.fillStyle = b % 4 === 0 ? `rgba(251,191,36,${(wa * 0.9).toFixed(3)})` : `rgba(165,243,252,${(wa * 0.85).toFixed(3)})`;
+          ctx.fillRect(lx + 14 + b * eqBarW, eqBaseY - bh, Math.max(2, eqBarW - 2.5), bh);
+        }
+        ctx.fillStyle = `rgba(148,163,184,${(wa * 0.85).toFixed(3)})`;
+        ctx.fillText('MEMORY · STORAGE', lx + 14, eqBaseY + 22);
+        ctx.font = '700 20px "Malgun Gothic", sans-serif';
+        ctx.fillStyle = `rgba(251,191,36,${wa.toFixed(3)})`;
+        ctx.fillText(`${st.memUsedGb}/${st.memTotalGb} GB`, lx + 14, eqBaseY + 46);
+
+        // RIGHT WING: SYSTEM CLOCK & MISSIONS
+        const rx = w - 42 - wingW;
+        drawHudChamferRect(ctx, rx, wingTop, wingW, wingH, 11);
+        ctx.fillStyle = `rgba(6,13,26,${(wa * 0.80).toFixed(3)})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(56,189,248,${(wa * 0.48).toFixed(3)})`;
+        ctx.stroke();
+
+        ctx.font = '600 10.5px Consolas, monospace';
+        ctx.fillStyle = `rgba(165,243,252,${(wa * 0.92).toFixed(3)})`;
+        ctx.fillText('SYSTEM CLOCK', rx + 14, wingTop + 22);
+        ctx.fillStyle = `rgba(56,189,248,${wa.toFixed(3)})`;
+        ctx.beginPath(); ctx.arc(rx + wingW - 28, wingTop + 18, 3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = `rgba(251,191,36,${wa.toFixed(3)})`;
+        ctx.beginPath(); ctx.arc(rx + wingW - 16, wingTop + 18, 3, 0, Math.PI * 2); ctx.fill();
+
+        ctx.font = '600 30px Consolas, monospace';
+        ctx.fillStyle = `rgba(248,250,252,${wa.toFixed(3)})`;
+        ctx.fillText(chronoMain, rx + 14, wingTop + 68);
+        const mw = ctx.measureText(chronoMain).width;
+        ctx.font = '600 14px Consolas, monospace';
+        ctx.fillStyle = `rgba(251,191,36,${wa.toFixed(3)})`;
+        ctx.fillText(`.${ms2}`, rx + 16 + mw, wingTop + 68);
+        ctx.font = '500 10.5px Consolas, "Malgun Gothic", sans-serif';
+        ctx.fillStyle = `rgba(165,243,252,${(wa * 0.88).toFixed(3)})`;
+        ctx.fillText(`${dateLine} // KST`, rx + 14, wingTop + 90);
+
+        // Live Signal Wave
+        const waveMid = wingTop + 132;
+        ctx.beginPath();
+        for (let s = 0; s <= 40; s++) {
+          const nx = s / 40;
+          const px = rx + 14 + nx * (wingW - 28);
+          const py = waveMid + (Math.sin(nx * 14 - t * 6.5) * 0.6 + Math.sin(nx * 27 + t * 9) * 0.4) * Math.sin(Math.PI * nx) * 14 * (0.45 + envLevel * 0.95);
+          if (s === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.strokeStyle = `rgba(56,189,248,${(wa * 0.82).toFixed(3)})`;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        const mTiles = [
+          { tag: 'TODAY SCHEDULE', label: '오늘 구글 일정', val: String(st.todayEvents || 0).padStart(2, '0'), col: '#38bdf8' },
+          { tag: 'ACTIVE MISSIONS', label: '진행 중인 할 일', val: String(st.activeTodos || 0).padStart(2, '0'), col: '#fbbf24' },
+          { tag: 'CALL REVIEW QUEUE', label: '미확인 통화 결산', val: String(st.pendingCalls || 0).padStart(2, '0'), col: (st.pendingCalls || 0) > 0 ? '#fbbf24' : '#34d399' },
+        ];
+        for (let i = 0; i < 3; i++) {
+          const ty = wingTop + 168 + i * 62;
+          drawHudChamferRect(ctx, rx + 14, ty, wingW - 28, 52, 7);
+          ctx.fillStyle = `rgba(11,21,40,${(wa * 0.72).toFixed(3)})`;
+          ctx.fill();
+          ctx.strokeStyle = mTiles[i].col;
+          ctx.globalAlpha = wa * 0.52;
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.font = '500 9px Consolas, monospace';
+          ctx.fillStyle = `rgba(148,163,184,${wa.toFixed(3)})`;
+          ctx.fillText(mTiles[i].tag, rx + 24, ty + 17);
+          ctx.font = '700 12.5px "Malgun Gothic", sans-serif';
+          ctx.fillStyle = `rgba(226,232,240,${wa.toFixed(3)})`;
+          ctx.fillText(mTiles[i].label, rx + 24, ty + 38);
+          ctx.font = '700 20px "Malgun Gothic", sans-serif';
+          ctx.fillStyle = mTiles[i].col;
+          ctx.globalAlpha = wa;
+          ctx.fillText(mTiles[i].val, rx + wingW - 24 - ctx.measureText(mTiles[i].val).width, ty + 36);
+          ctx.globalAlpha = 1;
+        }
+        ctx.restore();
+
+        // Center Commandplate
+        const cmdY = coreCy + coreR + 24;
+        ctx.textAlign = 'center';
+        ctx.font = '700 32px "Malgun Gothic", sans-serif';
+        ctx.fillStyle = `rgba(240,249,255,${wa.toFixed(3)})`;
+        ctx.fillText('J . A . R . V . I . S .', coreCx, cmdY + 34);
+
+        const rFlare = ctx.createLinearGradient(coreCx - 150, cmdY + 46, coreCx + 150, cmdY + 46);
+        rFlare.addColorStop(0, 'rgba(56,189,248,0)');
+        rFlare.addColorStop(0.5, `rgba(165,243,252,${(wa * 0.85).toFixed(3)})`);
+        rFlare.addColorStop(1, 'rgba(56,189,248,0)');
+        ctx.fillStyle = rFlare;
+        ctx.fillRect(coreCx - 150, cmdY + 45, 300, 2);
+
+        if (t >= 1.55) {
+          const gp = Math.min(1, (t - 1.55) / 0.45);
+          const ge = 1 - Math.pow(1 - gp, 3);
+          const ga = alpha * ge;
+          const gy = cmdY + 60 + (1 - ge) * 10;
+          drawHudChamferRect(ctx, coreCx - 180, gy, 360, 44, 10);
+          ctx.fillStyle = `rgba(8,17,34,${(ga * 0.84).toFixed(3)})`;
+          ctx.fill();
+          ctx.strokeStyle = `rgba(251,191,36,${(ga * 0.85).toFixed(3)})`;
+          ctx.stroke();
+          ctx.font = '700 17.5px "Malgun Gothic", sans-serif';
+          ctx.fillStyle = `rgba(248,250,252,${ga.toFixed(3)})`;
+          ctx.fillText(`SYSTEMS ONLINE // 어서 오십시오, ${st.ownerTitle || '보스'}`, coreCx, gy + 28);
+        }
+        ctx.textAlign = 'left';
       }
-      ctx.textAlign = 'left';
     }
 
     __bootHudState.raf = requestAnimationFrame(render);

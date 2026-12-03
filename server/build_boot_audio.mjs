@@ -207,41 +207,59 @@ function mixSciFiBootSoundtrack(voiceMono) {
   const L = new Float32Array(totalSamples);
   const R = new Float32Array(totalSamples);
 
-  // 1. Arc Reactor power-up swell (0.00s .. 1.35s)
-  const swellEnd = Math.min(totalSamples, Math.round(1.35 * SR));
-  let pSub = 0, p1 = 0, p2 = 0, p3 = 0, pShim = 0;
-  for (let i = 0; i < swellEnd; i++) {
-    const t = i / SR;
-    const norm = t / 1.35;
-    const env = Math.sin(Math.PI * Math.pow(norm, 0.72)) * (1 - 0.15 * norm);
-    const fSub = 55 + 55 * Math.pow(norm, 0.8);
-    pSub += (2 * Math.PI * fSub) / SR;
-    p1 += (2 * Math.PI * 330) / SR;
-    p2 += (2 * Math.PI * 495) / SR;
-    p3 += (2 * Math.PI * 660) / SR;
-    pShim += (2 * Math.PI * 3.2) / SR;
-    const harmonic = (
-      Math.sin(pSub) * 0.55 +
-      Math.sin(p1) * 0.25 +
-      Math.sin(p2) * 0.16 +
-      Math.sin(p3) * 0.12
-    ) * env * 0.18;
-    const pan = Math.sin(pShim) * 0.18;
-    L[i] += harmonic * (1 - pan);
-    R[i] += harmonic * (1 + pan);
+  // 1a. Left-to-Right Horizon Laser Sweep (0.06s .. 0.56s) with true stereo panning
+  const beamStart = Math.round(0.06 * SR);
+  const beamLen = Math.round(0.50 * SR);
+  let pBeam = 0, pShim = 0;
+  for (let j = 0; j < beamLen && beamStart + j < totalSamples; j++) {
+    const norm = j / beamLen;
+    const freq = norm < 0.45
+      ? (180 + (1400 - 180) * (norm / 0.45))
+      : (1400 - (1400 - 520) * ((norm - 0.45) / 0.55));
+    pBeam += (2 * Math.PI * freq) / SR;
+    pShim += (2 * Math.PI * (freq * 2.01)) / SR;
+    const env = Math.sin(Math.PI * Math.pow(norm, 0.65)) * 0.24;
+    const fm = Math.sin(pBeam + 0.4 * Math.sin(pShim)) * 0.7 + Math.sin(pShim) * 0.3;
+    const s = fm * env;
+    const pan = -0.95 + 1.90 * norm; // -0.95 left -> +0.95 right
+    L[beamStart + j] += s * Math.cos((pan + 1) * Math.PI * 0.25);
+    R[beamStart + j] += s * Math.sin((pan + 1) * Math.PI * 0.25);
   }
 
-  // 2. 8 HUD telemetry scan ticks
-  const tickTimes = [0.32, 0.57, 0.82, 1.07, 1.32, 1.57, 1.82, 2.07];
-  const tickSamples = Math.round(0.055 * SR);
-  for (const tt of tickTimes) {
-    const start = Math.round(tt * SR);
+  // 1b. Singularity Gravitational Ignition Boom & Accretion Spin-Up (0.34s .. 1.45s)
+  const boomStart = Math.round(0.34 * SR);
+  const boomLen = Math.round(1.11 * SR);
+  let pSub = 0, pChoir1 = 0, pChoir2 = 0, pChoir3 = 0;
+  for (let j = 0; j < boomLen && boomStart + j < totalSamples; j++) {
+    const dt = j / SR;
+    const norm = j / boomLen;
+    const subFreq = 42 + 53 * Math.exp(-dt / 0.16); // 95Hz -> 42Hz deep sub drop
+    pSub += (2 * Math.PI * subFreq) / SR;
+    const subEnv = Math.min(1, dt / 0.015) * Math.exp(-dt / 0.36) * 0.32;
+    const riseFreq = 220 + 220 * Math.pow(norm, 0.75); // 220Hz -> 440Hz harmonic choir
+    pChoir1 += (2 * Math.PI * riseFreq) / SR;
+    pChoir2 += (2 * Math.PI * (riseFreq * 1.5)) / SR;
+    pChoir3 += (2 * Math.PI * (riseFreq * 2.0)) / SR;
+    const choirEnv = Math.sin(Math.PI * Math.pow(norm, 0.6)) * 0.14;
+    const spinPan = Math.sin(2 * Math.PI * 2.8 * dt) * 0.22;
+    const boomSig = Math.sin(pSub) * subEnv;
+    const choirSig = (Math.sin(pChoir1) * 0.55 + Math.sin(pChoir2) * 0.30 + Math.sin(pChoir3) * 0.15) * choirEnv;
+    L[boomStart + j] += boomSig + choirSig * (1 - spinPan);
+    R[boomStart + j] += boomSig + choirSig * (1 + spinPan);
+  }
+
+  // 2. Aerospace UI panel unfold telemetry ticks (0.68s .. 2.00s)
+  const tickTimes = [0.68, 0.90, 1.12, 1.34, 1.56, 1.78, 2.00];
+  const tickSamples = Math.round(0.05 * SR);
+  for (let idx = 0; idx < tickTimes.length; idx++) {
+    const start = Math.round(tickTimes[idx] * SR);
+    const panLeft = (idx % 2 === 0);
     for (let j = 0; j < tickSamples && start + j < totalSamples; j++) {
       const dt = j / SR;
-      const env = (dt < 0.002 ? dt / 0.002 : 1) * Math.exp(-dt / 0.014);
-      const s = (Math.sin(2 * Math.PI * 2600 * dt) * 0.65 + Math.sin(2 * Math.PI * 3400 * dt) * 0.35) * env;
-      L[start + j] += s * 0.14;
-      R[start + j] += s * 0.07;
+      const env = (dt < 0.002 ? dt / 0.002 : 1) * Math.exp(-dt / 0.013);
+      const s = (Math.sin(2 * Math.PI * 2400 * dt) * 0.65 + Math.sin(2 * Math.PI * 3600 * dt) * 0.35) * env;
+      L[start + j] += s * (panLeft ? 0.13 : 0.06);
+      R[start + j] += s * (panLeft ? 0.06 : 0.13);
     }
   }
 
