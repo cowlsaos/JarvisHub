@@ -7,6 +7,8 @@ custom_glossary.json
 phone_calls_cache.json
 pending_remote_calls.json
 gcal_cache.json
+chat_history.json
+chat_uploads/
 local.properties
 
 # Media & personal data

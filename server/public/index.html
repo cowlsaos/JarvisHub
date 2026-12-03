@@ -344,6 +344,63 @@
       .cal-day-num { font-size: 11px; }
       .cal-chip { font-size: 9.5px; padding: 1px 3px; display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; -webkit-line-clamp: unset; }
     }
+
+    /* Chat image staging, drag-drop & lightbox */
+    #view-jarvis { position: relative; }
+    .drop-overlay {
+      position: absolute; inset: 0; z-index: 60;
+      background: rgba(6, 18, 36, 0.86); border: 2px dashed var(--accent);
+      border-radius: 12px; display: flex; align-items: center; justify-content: center;
+      font-size: 15px; font-weight: 700; color: #bae6fd; pointer-events: none;
+    }
+    .attach-strip {
+      display: flex; gap: 8px; align-items: center; overflow-x: auto;
+      padding: 8px 12px 4px; background: var(--panel); border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .attach-chip {
+      position: relative; width: 62px; height: 62px; border-radius: 10px;
+      border: 1px solid rgba(56,189,248,0.45); overflow: hidden; flex-shrink: 0;
+      background: #070b16; cursor: pointer; display: flex; align-items: center; justify-content: center;
+    }
+    .attach-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .attach-chip .attach-pdf {
+      font-size: 10px; color: #bae6fd; text-align: center; padding: 4px;
+      word-break: break-all; line-height: 1.25;
+    }
+    .attach-remove {
+      position: absolute; top: 2px; right: 2px; width: 18px; height: 18px;
+      border-radius: 50%; border: none; padding: 0;
+      background: rgba(15, 23, 42, 0.88); color: #f8fafc;
+      font-size: 11px; line-height: 1; display: flex; align-items: center; justify-content: center;
+      cursor: pointer;
+    }
+    .attach-add-more {
+      height: 34px; padding: 0 10px; border-radius: 999px; flex-shrink: 0;
+      font-size: 12px; background: var(--panel-2); border: 1px dashed var(--border); color: #cbd5e1;
+    }
+    .msg-images { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+    .msg-img-thumb {
+      max-width: 220px; max-height: 180px; border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.18); cursor: zoom-in; object-fit: cover; display: block;
+    }
+    .msg-file-badge {
+      display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px;
+      border-radius: 8px; background: rgba(7, 11, 22, 0.72);
+      border: 1px solid rgba(255,255,255,0.18); font-size: 12px; color: #bae6fd;
+    }
+    .img-lightbox-backdrop {
+      position: fixed; inset: 0; z-index: 980; background: rgba(2, 6, 23, 0.9);
+      display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px;
+    }
+    .img-lightbox-backdrop img {
+      max-width: 96vw; max-height: 84vh; border-radius: 10px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.75); object-fit: contain;
+    }
+    .img-lightbox-close {
+      margin-top: 12px; padding: 6px 16px; border-radius: 999px;
+      background: var(--panel-2); border: 1px solid var(--border); color: #f8fafc; font-size: 13px;
+    }
   </style>
 </head>
 <body>
@@ -366,22 +423,25 @@
   <main>
     <!-- TAB 1: JARVIS -->
     <section id="view-jarvis" class="view active">
+      <div id="jarvisDropOverlay" class="drop-overlay hidden">📥 여기에 이미지·캡쳐·PDF를 놓아 첨부하세요</div>
       <div id="jarvisUpdateBar" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px;background:rgba(56,189,248,0.14);border-bottom:1px solid rgba(56,189,248,0.4);font-size:12.5px;color:#bae6fd;">
-        <span>📲 새 앱 <b>v2.2.0</b> (통화 중 화면 꺼짐·볼터치 방지 · 갤럭시 버즈 지원)</span>
+        <span>📲 새 앱 <b>v2.4.0</b> (앨범·캡쳐 이미지 첨부 대화 · 아크 리액터 아이콘)</span>
         <a href="/download/JarvisHub.apk" style="background:var(--accent);color:#061224;padding:4px 10px;border-radius:8px;font-weight:700;text-decoration:none;white-space:nowrap;">업데이트 설치</a>
       </div>
       <div class="messages" id="jarvisMsgs">
-        <div class="msg system">Tailscale 직통 연결됨 · 글로 치거나 귀에 대고(📞) 바로 대화해 보세요.</div>
+        <div class="msg system">Tailscale 직통 연결됨 · 글·음성(📞) 또는 이미지/캡쳐 붙여넣기(Ctrl+V · 🖼️)로 대화해 보세요.</div>
       </div>
       <div id="liveCallBanner" class="hidden" style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 14px; background:rgba(34,197,94,0.14); border-top:1px solid rgba(34,197,94,0.4); font-size:13px; color:#86efac;">
         <span id="liveCallStatus" style="flex:1;">📞 자비스 연결 중...</span>
         <button id="liveAudioRouteBtn" style="background:rgba(15,23,42,0.65); color:#e2e8f0; border:1px solid rgba(148,163,184,0.4); border-radius:8px; padding:5px 10px; font-size:12px; cursor:pointer;">🔈 수화기</button>
         <button id="liveCallHangupBtn" style="background:#ef4444; color:#fff; border:none; border-radius:8px; padding:5px 12px; font-size:12.5px; font-weight:600; cursor:pointer;">끊기</button>
       </div>
+      <div id="jarvisAttachStrip" class="attach-strip hidden"></div>
       <div class="composer">
-        <button class="mic-btn" id="jarvisPhotoBtn" title="사진·도면·PDF 첨부 분석" style="font-size:16px;">📷</button>
-        <input type="file" id="jarvisPhotoInput" accept="image/*,.pdf" class="hidden" />
-        <textarea id="jarvisInput" rows="1" placeholder="자비스에게 지시하기..."></textarea>
+        <button class="mic-btn" id="jarvisPhotoBtn" title="사진·앨범·캡쳐·PDF 첨부 (Ctrl+V / 드래그앤드롭 가능)" style="font-size:16px;">🖼️</button>
+        <input type="file" id="jarvisAlbumInput" accept="image/*" multiple class="hidden" />
+        <input type="file" id="jarvisPhotoInput" accept="image/*,.pdf" multiple class="hidden" />
+        <textarea id="jarvisInput" rows="1" placeholder="자비스에게 지시하기... (Ctrl+V 캡쳐 · 드래그 · 🖼️ 첨부)"></textarea>
         <button class="mic-btn" id="jarvisLiveCallBtn" title="자비스 실시간 전화 (0.5초 응답)" style="font-size:16px;">📞</button>
         <button class="mic-btn" id="jarvisMic" title="음성 입력">🎤</button>
         <button class="btn-accent send-btn" id="jarvisSend">전송</button>
@@ -546,6 +606,10 @@
   </nav>
 </div>
 <div id="calDayModal" class="cal-modal-backdrop hidden"></div>
+<div id="imgLightboxModal" class="img-lightbox-backdrop hidden" onclick="if(event.target===this||event.target.classList.contains('img-lightbox-close'))closeImgLightbox()">
+  <img id="imgLightboxEl" alt="미리보기" />
+  <button type="button" class="img-lightbox-close">닫기</button>
+</div>
 
 <script>
 let hermesSessionId = localStorage.getItem('jarvis_hermes_sid') || '';
@@ -720,11 +784,57 @@ document.querySelectorAll('nav button').forEach(btn => {
   });
 });
 
-function appendMsg(container, role, text) {
+function openImgLightbox(src) {
+  const modal = document.getElementById('imgLightboxModal');
+  const img = document.getElementById('imgLightboxEl');
+  if (!modal || !img || !src) return;
+  img.src = src;
+  modal.classList.remove('hidden');
+}
+function closeImgLightbox() {
+  const modal = document.getElementById('imgLightboxModal');
+  const img = document.getElementById('imgLightboxEl');
+  if (modal) modal.classList.add('hidden');
+  if (img) img.removeAttribute('src');
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeImgLightbox(); });
+
+function appendMsg(container, role, text, opts = {}) {
   const div = document.createElement('div');
   div.className = 'msg ' + role + (role === 'assistant' ? ' md' : '');
-  if (role === 'assistant') div.innerHTML = renderMarkdown(text);
-  else div.textContent = text;
+  const imgs = Array.isArray(opts.images) ? opts.images : [];
+  if (imgs.length) {
+    const wrap = document.createElement('div');
+    wrap.className = 'msg-images';
+    for (const im of imgs) {
+      if (!im || !im.url) continue;
+      if ((im.mimeType || '').includes('pdf') || /\.pdf$/i.test(im.name || '')) {
+        const b = document.createElement('span');
+        b.className = 'msg-file-badge';
+        b.textContent = `📄 ${im.name || '문서.pdf'}`;
+        wrap.appendChild(b);
+      } else {
+        const el = document.createElement('img');
+        el.className = 'msg-img-thumb';
+        el.src = im.url;
+        el.alt = im.name || '첨부 이미지';
+        el.loading = 'lazy';
+        el.addEventListener('click', () => openImgLightbox(im.url));
+        wrap.appendChild(el);
+      }
+    }
+    div.appendChild(wrap);
+  }
+  const str = String(text || '');
+  if (role === 'assistant') {
+    const body = document.createElement('div');
+    body.innerHTML = renderMarkdown(str);
+    div.appendChild(body);
+  } else if (str) {
+    const body = document.createElement('div');
+    body.textContent = str;
+    div.appendChild(body);
+  }
   container.appendChild(div);
   container.scrollTop = container.scrollHeight;
   return div;
@@ -733,6 +843,8 @@ function appendMsg(container, role, text) {
 // Jarvis chat
 const jarvisMsgs = document.getElementById('jarvisMsgs');
 const jarvisInput = document.getElementById('jarvisInput');
+const jarvisAttachStrip = document.getElementById('jarvisAttachStrip');
+let pendingJarvisAttachments = [];
 
 document.querySelectorAll('.chip').forEach(c => {
   c.addEventListener('click', () => { jarvisInput.value = c.dataset.q; sendJarvis(); });
@@ -741,6 +853,8 @@ document.querySelectorAll('.chip').forEach(c => {
 document.getElementById('newChatBtn').addEventListener('click', () => {
   hermesSessionId = '';
   localStorage.removeItem('jarvis_hermes_sid');
+  pendingJarvisAttachments = [];
+  if (jarvisAttachStrip) { jarvisAttachStrip.innerHTML = ''; jarvisAttachStrip.classList.add('hidden'); }
   jarvisMsgs.innerHTML = '';
   fetch('/api/chat/history/clear', { method: 'POST' }).catch(() => {});
   appendMsg(jarvisMsgs, 'system', '새 대화를 시작했습니다.');
@@ -757,7 +871,7 @@ async function loadJarvisChatHistory() {
       jarvisMsgs.innerHTML = '';
       for (const m of data.messages) {
         const prefix = m.via === 'voice' ? '📞 ' : '';
-        appendMsg(jarvisMsgs, m.role === 'user' ? 'user' : 'assistant', prefix + m.text);
+        appendMsg(jarvisMsgs, m.role === 'user' ? 'user' : 'assistant', prefix + (m.text || ''), { images: m.images });
       }
     }
   } catch {}
@@ -766,17 +880,28 @@ loadJarvisChatHistory();
 
 async function sendJarvis() {
   const text = jarvisInput.value.trim();
-  if (!text) return;
+  const atts = pendingJarvisAttachments.slice();
+  if (!text && !atts.length) return;
   jarvisInput.value = '';
-  appendMsg(jarvisMsgs, 'user', text);
-  const wait = appendMsg(jarvisMsgs, 'system', '자비스가 작업 중...');
+  pendingJarvisAttachments = [];
+  if (typeof renderJarvisAttachStrip === 'function') renderJarvisAttachStrip();
+  appendMsg(jarvisMsgs, 'user', text, {
+    images: atts.map(a => ({ url: a.dataUrl, name: a.name, mimeType: a.mimeType })),
+  });
+  const wait = appendMsg(jarvisMsgs, 'system', atts.length ? '자비스가 이미지 확인 및 작업 중...' : '자비스가 작업 중...');
   const [provider, model] = document.getElementById('modelSelect').value.split('|');
 
   try {
     const res = await fetch('/api/hermes/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: text, sessionId: hermesSessionId, provider, model }),
+      body: JSON.stringify({
+        message: text,
+        attachments: atts.map(a => ({ base64: a.base64, mimeType: a.mimeType, name: a.name })),
+        sessionId: hermesSessionId,
+        provider,
+        model,
+      }),
     });
     const data = await res.json();
     wait.remove();
@@ -1036,11 +1161,11 @@ const liveCallStatus = document.getElementById('liveCallStatus');
 const liveAudioRouteBtn = document.getElementById('liveAudioRouteBtn');
 const jarvisLiveCallBtn = document.getElementById('jarvisLiveCallBtn');
 
-// Show 1-tap v2.2.0 update bar at top of Jarvis tab on older Android APK builds
+// Show 1-tap v2.4.0 update bar at top of Jarvis tab on older Android APK builds
 (function checkNativeAppUpdateBar() {
   if (window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp()) {
     const appVer = window.AndroidBridge.getAppVersion ? window.AndroidBridge.getAppVersion() : '1.x';
-    if (appVer !== '2.2.0') {
+    if (appVer !== '2.4.0') {
       const bar = document.getElementById('jarvisUpdateBar');
       if (bar) bar.classList.remove('hidden');
     }
@@ -2461,49 +2586,236 @@ meetingRecActionBtn.addEventListener('click', async () => {
   }
 });
 
-// 4) Vision Photo/PDF Attach + Android Share Target Handler
-async function sendVisionToJarvis(base64, mimeType, fileName, customPrompt) {
-  document.querySelector('nav button[data-tab="jarvis"]').click();
-  appendMsg(jarvisMsgs, 'user', `📷 [${fileName || '공유 파일'}] ${customPrompt || '내용 분석 및 핵심 정리해 줘'}`);
-  const wait = appendMsg(jarvisMsgs, 'system', '🔍 이미지/문서 분석 중...');
-  try {
-    const res = await fetch('/api/vision/analyze', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ base64, mimeType, fileName, prompt: customPrompt || '' }),
+// 4) 4-Way Multimodal Chat Staging (Album/Explorer + Ctrl+V Clipboard + Drag&Drop + Android Share Target)
+function renderJarvisAttachStrip() {
+  if (!jarvisAttachStrip) return;
+  jarvisAttachStrip.innerHTML = '';
+  if (!pendingJarvisAttachments.length) {
+    jarvisAttachStrip.classList.add('hidden');
+    return;
+  }
+  jarvisAttachStrip.classList.remove('hidden');
+  pendingJarvisAttachments.forEach((att, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'attach-chip';
+    if ((att.mimeType || '').includes('pdf') || /\.pdf$/i.test(att.name || '')) {
+      const pdf = document.createElement('div');
+      pdf.className = 'attach-pdf';
+      pdf.textContent = `📄\n${String(att.name || 'PDF').slice(0, 14)}`;
+      chip.appendChild(pdf);
+    } else {
+      const img = document.createElement('img');
+      img.src = att.dataUrl;
+      img.alt = att.name || '첨부';
+      img.addEventListener('click', () => openImgLightbox(att.dataUrl));
+      chip.appendChild(img);
+    }
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'attach-remove';
+    rm.title = '첨부 제거';
+    rm.textContent = '✕';
+    rm.addEventListener('click', e => {
+      e.stopPropagation();
+      pendingJarvisAttachments.splice(idx, 1);
+      renderJarvisAttachStrip();
     });
-    const data = await res.json();
-    wait.remove();
-    if (!data.ok) throw new Error(data.error || '분석 실패');
-    appendMsg(jarvisMsgs, 'assistant', data.reply);
-  } catch (e) {
-    wait.textContent = '❌ 분석 오류: ' + e.message;
+    chip.appendChild(rm);
+    jarvisAttachStrip.appendChild(chip);
+  });
+  if (pendingJarvisAttachments.length < 6) {
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'attach-add-more';
+    moreBtn.textContent = '+ 파일/PDF';
+    moreBtn.addEventListener('click', () => document.getElementById('jarvisPhotoInput').click());
+    jarvisAttachStrip.appendChild(moreBtn);
   }
 }
+
+function readFileAsAttachment(file) {
+  return new Promise(resolve => {
+    const mime = file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : 'image/png');
+    const reader = new FileReader();
+    reader.onerror = () => resolve(null);
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      if (mime.startsWith('image/') && mime !== 'image/gif' && file.size > 1.5 * 1024 * 1024) {
+        const im = new Image();
+        im.onload = () => {
+          const maxDim = 2048;
+          let w = im.naturalWidth || im.width;
+          let h = im.naturalHeight || im.height;
+          if (w > maxDim || h > maxDim) {
+            const scale = maxDim / Math.max(w, h);
+            w = Math.round(w * scale);
+            h = Math.round(h * scale);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext('2d').drawImage(im, 0, 0, w, h);
+          const scaledUrl = canvas.toDataURL('image/jpeg', 0.88);
+          resolve({
+            name: (file.name || 'image').replace(/\.[^.]+$/, '') + '.jpg',
+            mimeType: 'image/jpeg',
+            dataUrl: scaledUrl,
+            base64: scaledUrl.split(',')[1] || '',
+          });
+        };
+        im.onerror = () => resolve({
+          name: file.name || 'image.png',
+          mimeType: mime,
+          dataUrl,
+          base64: dataUrl.split(',')[1] || '',
+        });
+        im.src = dataUrl;
+      } else {
+        resolve({
+          name: file.name || (mime.includes('pdf') ? '문서.pdf' : 'image.png'),
+          mimeType: mime,
+          dataUrl,
+          base64: dataUrl.split(',')[1] || '',
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function stageFilesForJarvis(fileList, opts = {}) {
+  const files = Array.from(fileList || []).filter(f => {
+    const m = String(f.type || '').toLowerCase();
+    return m.startsWith('image/') || m === 'application/pdf' || /\.(png|jpe?g|webp|gif|bmp|pdf)$/i.test(f.name || '');
+  });
+  if (!files.length) return 0;
+  let added = 0;
+  for (const f of files) {
+    if (pendingJarvisAttachments.length >= 6) {
+      showToast('⚠️ 최대 6개까지 첨부할 수 있습니다.');
+      break;
+    }
+    const item = await readFileAsAttachment(f);
+    if (item && item.base64) {
+      pendingJarvisAttachments.push(item);
+      added++;
+    }
+  }
+  renderJarvisAttachStrip();
+  if (added > 0) {
+    jarvisInput.focus();
+    if (opts.toastMsg) showToast(opts.toastMsg);
+  }
+  return added;
+}
+
 window.onSharedMedia = (b64, mime, name, text) => {
-  if (b64) sendVisionToJarvis(b64, mime, name, text);
-  else if (text) {
-    document.querySelector('nav button[data-tab="jarvis"]').click();
+  document.querySelector('nav button[data-tab="jarvis"]').click();
+  if (b64) {
+    const m = mime || 'image/jpeg';
+    const cleanB64 = String(b64).replace(/^data:[^;]+;base64,/, '');
+    if (pendingJarvisAttachments.length < 6) {
+      pendingJarvisAttachments.push({
+        name: name || '공유이미지.jpg',
+        mimeType: m,
+        dataUrl: `data:${m};base64,${cleanB64}`,
+        base64: cleanB64,
+      });
+      renderJarvisAttachStrip();
+    }
+    if (text) jarvisInput.value = text;
+    jarvisInput.focus();
+    showToast('📎 공유 이미지가 첨부되었습니다. 설명 입력 후 전송하세요!');
+  } else if (text) {
     jarvisInput.value = text;
-    document.getElementById('jarvisSend').click();
+    jarvisInput.focus();
   }
 };
+
 const jarvisPhotoInput = document.getElementById('jarvisPhotoInput');
-document.getElementById('jarvisPhotoBtn').addEventListener('click', () => jarvisPhotoInput.click());
-jarvisPhotoInput.addEventListener('change', () => {
-  const file = jarvisPhotoInput.files[0];
-  if (!file) return;
-  jarvisPhotoInput.value = '';
-  const promptTxt = jarvisInput.value.trim();
-  jarvisInput.value = '';
-  const reader = new FileReader();
-  reader.onload = () => {
-    const dataUrl = String(reader.result || '');
-    const b64 = dataUrl.split(',')[1] || '';
-    sendVisionToJarvis(b64, file.type || 'image/jpeg', file.name, promptTxt);
-  };
-  reader.readAsDataURL(file);
+const jarvisAlbumInput = document.getElementById('jarvisAlbumInput');
+document.getElementById('jarvisPhotoBtn').addEventListener('click', () => {
+  if (window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp() && jarvisAlbumInput) {
+    jarvisAlbumInput.click();
+  } else {
+    jarvisPhotoInput.click();
+  }
 });
+jarvisPhotoInput.addEventListener('change', async () => {
+  const files = Array.from(jarvisPhotoInput.files || []);
+  jarvisPhotoInput.value = '';
+  await stageFilesForJarvis(files);
+});
+if (jarvisAlbumInput) {
+  jarvisAlbumInput.addEventListener('change', async () => {
+    const files = Array.from(jarvisAlbumInput.files || []);
+    jarvisAlbumInput.value = '';
+    await stageFilesForJarvis(files);
+  });
+}
+
+document.addEventListener('paste', async e => {
+  const viewJarvis = document.getElementById('view-jarvis');
+  if (!viewJarvis || !viewJarvis.classList.contains('active')) return;
+  const cd = e.clipboardData;
+  if (!cd) return;
+  const files = [];
+  if (cd.items) {
+    for (const item of cd.items) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f && (String(f.type || '').startsWith('image/') || f.type === 'application/pdf')) files.push(f);
+      }
+    }
+  }
+  if (!files.length && cd.files && cd.files.length) {
+    for (const f of cd.files) {
+      if (String(f.type || '').startsWith('image/') || f.type === 'application/pdf') files.push(f);
+    }
+  }
+  if (!files.length) return;
+  e.preventDefault();
+  const now = new Date();
+  const stamp = String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0') + String(now.getSeconds()).padStart(2, '0');
+  const named = files.map((f, i) => {
+    if (f.name && f.name !== 'image.png') return f;
+    const ext = (f.type || 'image/png').split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+    return new File([f], `캡쳐_${stamp}_${i + 1}.${ext}`, { type: f.type || 'image/png' });
+  });
+  await stageFilesForJarvis(named, { toastMsg: '📋 클립보드 이미지가 첨부되었습니다' });
+});
+
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => e.preventDefault());
+const viewJarvisPane = document.getElementById('view-jarvis');
+const jarvisDropOverlay = document.getElementById('jarvisDropOverlay');
+let jarvisDragDepth = 0;
+if (viewJarvisPane && jarvisDropOverlay) {
+  viewJarvisPane.addEventListener('dragenter', e => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+      jarvisDragDepth++;
+      jarvisDropOverlay.classList.remove('hidden');
+    }
+  });
+  viewJarvisPane.addEventListener('dragleave', () => {
+    jarvisDragDepth = Math.max(0, jarvisDragDepth - 1);
+    if (jarvisDragDepth === 0) jarvisDropOverlay.classList.add('hidden');
+  });
+  viewJarvisPane.addEventListener('dragover', e => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  });
+  viewJarvisPane.addEventListener('drop', async e => {
+    e.preventDefault();
+    jarvisDragDepth = 0;
+    jarvisDropOverlay.classList.add('hidden');
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      await stageFilesForJarvis(e.dataTransfer.files, { toastMsg: '📥 파일이 첨부되었습니다' });
+    }
+  });
+}
 
 document.getElementById('uploadCallBtn').addEventListener('click', () => callFileInput.click());
 callFileInput.addEventListener('change', async () => {
@@ -3126,10 +3438,10 @@ function renderPulseData(p) {
 
   if (window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp()) {
     const appVer = window.AndroidBridge.getAppVersion ? window.AndroidBridge.getAppVersion() : '1.x';
-    if (appVer !== '2.3.0') {
+    if (appVer !== '2.4.0') {
       const up = document.createElement('div');
       up.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;margin-bottom:12px;border-radius:10px;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.4);font-size:12.5px;';
-      up.innerHTML = `<span>📲 새 안드로이드 앱 <b>v2.3.0</b> (아크 리액터 아이콘·통화 자동매칭) 출시됨 (현재 ${escapeHtml(appVer)})</span><a href="/download/JarvisHub.apk" style="background:var(--accent);color:#061224;padding:5px 10px;border-radius:8px;font-weight:700;text-decoration:none;white-space:nowrap;">업데이트 설치</a>`;
+      up.innerHTML = `<span>📲 새 안드로이드 앱 <b>v2.4.0</b> (앨범·캡쳐 이미지 첨부 대화 지원) 출시됨 (현재 ${escapeHtml(appVer)})</span><a href="/download/JarvisHub.apk" style="background:var(--accent);color:#061224;padding:5px 10px;border-radius:8px;font-weight:700;text-decoration:none;white-space:nowrap;">업데이트 설치</a>`;
       toolResult.appendChild(up);
     }
   }

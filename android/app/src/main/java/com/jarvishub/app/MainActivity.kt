@@ -209,6 +209,32 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 this@MainActivity.filePathCallback?.onReceiveValue(null)
                 this@MainActivity.filePathCallback = filePathCallback
                 val accepts = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() } ?: emptyList()
+                val allowMulti = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                val wantsImagesOnly = accepts.isNotEmpty() && accepts.all { it.contains("image", ignoreCase = true) }
+                if (wantsImagesOnly) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        try {
+                            val photoIntent = Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                                if (allowMulti) {
+                                    putExtra(
+                                        MediaStore.EXTRA_PICK_IMAGES_MAX,
+                                        minOf(6, MediaStore.getPickImagesMaxLimit()).coerceAtLeast(2)
+                                    )
+                                }
+                            }
+                            fileChooserLauncher.launch(photoIntent)
+                            return true
+                        } catch (_: Exception) {}
+                    }
+                    try {
+                        val pickIntent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
+                            type = "image/*"
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMulti)
+                        }
+                        fileChooserLauncher.launch(pickIntent)
+                        return true
+                    } catch (_: Exception) {}
+                }
                 val wantsAudio = accepts.any { it.contains("audio", ignoreCase = true) || it.contains(".m4a", ignoreCase = true) }
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
@@ -229,7 +255,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         }.filter { it != "*/*" }.distinct().toTypedArray()
                         if (mimes.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, mimes)
                     }
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMulti)
                 }
                 fileChooserLauncher.launch(intent)
                 return true
@@ -841,7 +867,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         fun isNativeApp(): Boolean = true
 
         @JavascriptInterface
-        fun getAppVersion(): String = "2.3.0"
+        fun getAppVersion(): String = "2.4.0"
 
         @JavascriptInterface
         fun getAudioRouteKind(): String = detectAudioRouteKind()

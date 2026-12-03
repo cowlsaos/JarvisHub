@@ -38,6 +38,7 @@ const GDRIVE_TELOS = 'G:\\내 드라이브\\통화기록\\TELOS.md';
 const WINDOW_HISTORY_DIR = path.join(__dirname, 'window_history');
 const PROACTIVE_STATE_FILE = path.join(__dirname, 'proactive_state.json');
 const CHAT_HISTORY_FILE = path.join(__dirname, 'chat_history.json');
+const CHAT_UPLOADS_DIR = path.join(__dirname, 'chat_uploads');
 const LIVE_USAGE_FILE = path.join(__dirname, 'live_usage.json');
 const CONFIG_JSON = path.join(__dirname, 'jarvis_config.json');
 const GLOSSARY_JSON = path.join(__dirname, 'custom_glossary.json');
@@ -152,7 +153,9 @@ function readChatHistory() {
 function appendChatHistory(item) {
   try {
     const arr = readChatHistory();
-    arr.push({ role: item.role === 'user' ? 'user' : 'ai', text: String(item.text || ''), via: item.via || 'text', ts: Date.now() });
+    const rec = { role: item.role === 'user' ? 'user' : 'ai', text: String(item.text || ''), via: item.via || 'text', ts: Date.now() };
+    if (Array.isArray(item.images) && item.images.length) rec.images = item.images;
+    arr.push(rec);
     fs.writeFileSync(CHAT_HISTORY_FILE, JSON.stringify(arr.slice(-200), null, 2), 'utf8');
   } catch {}
 }
@@ -721,6 +724,12 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.pdf': 'application/pdf',
   '.ico': 'image/x-icon',
   '.apk': 'application/vnd.android.package-archive',
 };
@@ -795,49 +804,147 @@ const server = http.createServer(async (req, res) => {
       return jsonResponse(res, 200, { ok: Boolean(match), reply, raw: r.stdout });
     }
 
-    // API: Hermes chat (GPT / Claude + Obsidian + NAS + Tools)
+    // API: Hermes chat (GPT / Claude + Obsidian + NAS + Tools + Multimodal Images/PDF)
     if (pathname === '/api/hermes/chat' && req.method === 'POST') {
-      const body = JSON.parse((await readBody(req)).toString('utf8'));
-      const { message, sessionId, provider, model } = body;
-      if (!message) return jsonResponse(res, 400, { error: 'message required' });
+      const body = JSON.parse((await readBody(req, 35 * 1024 * 1024)).toString('utf8'));
+      const { message, attachments, sessionId, provider, model } = body;
+      const rawAtts = Array.isArray(attachments) ? attachments.slice(0, 6) : [];
+      const userText = String(message || '').trim() || (rawAtts.length ? '첨부한 이미지/파일 내용을 확인하고 핵심을 정리해 줘.' : '');
+      if (!userText && !rawAtts.length) return jsonResponse(res, 400, { error: 'message or attachments required' });
 
-      const runHermes = async (useSessionId) => {
-        const args = ['chat', '-q', message];
-        if (useSessionId) args.push('--resume', useSessionId);
-        if (provider) args.push('--provider', provider);
-        if (model) args.push('--model', model);
-        return await runProcess(HERMES_EXE, args, { cwd: 'D:\\', timeoutMs: 240000 });
-      };
-
-      let r = await runHermes(sessionId);
-      const combinedCheck = `${r.stdout || ''}\n${r.stderr || ''}`;
-      if (sessionId && /This chat is open in another Hermes window\/terminal/i.test(combinedCheck)) {
-        // Session locked by another concurrent/stale turn -> auto-recover with a fresh session
-        r = await runHermes('');
+      const savedAtts = [];
+      if (rawAtts.length) {
+        fs.mkdirSync(CHAT_UPLOADS_DIR, { recursive: true });
+        const extMap = {
+          'image/jpeg': '.jpg',
+          'image/jpg': '.jpg',
+          'image/png': '.png',
+          'image/webp': '.webp',
+          'image/gif': '.gif',
+          'image/bmp': '.bmp',
+          'application/pdf': '.pdf',
+        };
+        for (let idx = 0; idx < rawAtts.length; idx++) {
+          const att = rawAtts[idx] || {};
+          const b64 = String(att.base64 || '').replace(/^data:[^;]+;base64,/, '');
+          if (!b64) continue;
+          const mimeType = String(att.mimeType || 'image/png').toLowerCase();
+          const origName = String(att.name || `upload_${idx + 1}`).trim();
+          const origExt = path.extname(origName).toLowerCase();
+          const ext = extMap[mimeType] || (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.pdf'].includes(origExt) ? origExt : '.png');
+          const safeBase = (path.basename(origName, origExt).replace(/[^a-zA-Z0-9가-힣._-]/g, '_').slice(0, 40)) || `img_${idx + 1}`;
+          const savedName = `${Date.now()}_${idx}_${safeBase}${ext}`;
+          const localPath = path.join(CHAT_UPLOADS_DIR, savedName);
+          fs.writeFileSync(localPath, Buffer.from(b64, 'base64'));
+          savedAtts.push({
+            localPath,
+            url: `/chat_uploads/${encodeURIComponent(savedName)}`,
+            name: origName || savedName,
+            mimeType,
+            base64: b64,
+          });
+        }
       }
-      const rawOut = (r.stdout || '').replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
-      const sessMatch = rawOut.match(/Session:\s+(\S+)/);
-      const nextSessionId = sessMatch ? sessMatch[1].trim() : (sessionId || '');
 
+      const imageAtts = savedAtts.filter(a => a.mimeType.startsWith('image/'));
+      const pdfAtts = savedAtts.filter(a => a.mimeType === 'application/pdf' || a.localPath.endsWith('.pdf'));
+
+      let multiVisionSummary = '';
+      if (savedAtts.length > 1 || pdfAtts.length > 0) {
+        try {
+          const apiKey = readGeminiKeyFromEnv();
+          if (apiKey) {
+            const parts = savedAtts.map(a => ({ inline_data: { mime_type: a.mimeType, data: a.base64 } }));
+            parts.push({ text: '첨부된 모든 이미지/문서의 텍스트, 수치, 화면 내용, 핵심 요소를 빠짐없이 정확히 판독해 요약해 주세요.' });
+            const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.2 } }),
+            });
+            const gJson = await gRes.json();
+            multiVisionSummary = (gJson.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
+          }
+        } catch {}
+      }
+
+      let fullQuery = userText;
+      if (savedAtts.length) {
+        fullQuery += '\n\n[첨부 파일 원본 경로]\n' + savedAtts.map((a, i) => `${i + 1}. ${a.name}: ${a.localPath}`).join('\n');
+      }
+      if (multiVisionSummary) {
+        fullQuery += `\n\n[다중 첨부/문서 시각 판독 참고]\n${multiVisionSummary}`;
+      }
+
+      const tmpQueryFile = path.join(os.tmpdir(), `jarvis_q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.txt`);
+      fs.writeFileSync(tmpQueryFile, fullQuery, 'utf8');
+
+      let r = { code: -1, stdout: '', stderr: '' };
+      let nextSessionId = sessionId || '';
       let reply = '';
-      const markerIdx = rawOut.lastIndexOf('☤ Hermes');
-      if (markerIdx !== -1) {
-        let after = rawOut.slice(markerIdx + '☤ Hermes'.length).replace(/^\r?\n/, '');
-        // Cut off trailing divider + session footer
-        after = after.replace(/\r?\n─{10,}\r?\n[\s\S]*$/, '');
-        after = after.replace(/\r?\nResume this session with:[\s\S]*$/, '');
-        after = after.replace(/\r?\nSession:\s+[\s\S]*$/, '');
-        reply = after.trim();
+      try {
+        const runHermes = async (useSessionId) => {
+          const args = ['chat', '--query-file', tmpQueryFile];
+          if (imageAtts.length >= 1) args.push('--image', imageAtts[0].localPath);
+          if (useSessionId) args.push('--resume', useSessionId);
+          if (provider) args.push('--provider', provider);
+          if (model) args.push('--model', model);
+          return await runProcess(HERMES_EXE, args, { cwd: 'D:\\', timeoutMs: 240000 });
+        };
+
+        r = await runHermes(sessionId);
+        const combinedCheck = `${r.stdout || ''}\n${r.stderr || ''}`;
+        if (sessionId && /This chat is open in another Hermes window\/terminal/i.test(combinedCheck)) {
+          // Session locked by another concurrent/stale turn -> auto-recover with a fresh session
+          r = await runHermes('');
+        }
+        const rawOut = (r.stdout || '').replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+        const sessMatch = rawOut.match(/Session:\s+(\S+)/);
+        nextSessionId = sessMatch ? sessMatch[1].trim() : (sessionId || '');
+
+        const markerIdx = rawOut.lastIndexOf('☤ Hermes');
+        if (markerIdx !== -1) {
+          let after = rawOut.slice(markerIdx + '☤ Hermes'.length).replace(/^\r?\n/, '');
+          // Cut off trailing divider + session footer
+          after = after.replace(/\r?\n─{10,}\r?\n[\s\S]*$/, '');
+          after = after.replace(/\r?\nResume this session with:[\s\S]*$/, '');
+          after = after.replace(/\r?\nSession:\s+[\s\S]*$/, '');
+          reply = after.trim();
+        }
+        if (!reply) {
+          reply = rawOut
+            .replace(/^Query:.*\r?\n/gm, '')
+            .replace(/\r?\nResume this session with:[\s\S]*$/, '')
+            .trim() || r.stderr.trim() || '응답 없음';
+        }
+      } finally {
+        try { fs.unlinkSync(tmpQueryFile); } catch {}
       }
-      if (!reply) {
-        reply = rawOut
-          .replace(/^Query:.*\r?\n/gm, '')
-          .replace(/\r?\nResume this session with:[\s\S]*$/, '')
-          .trim() || r.stderr.trim() || '응답 없음';
+
+      if (savedAtts.length > 0 && (r.code !== 0 || !reply || reply === '응답 없음')) {
+        try {
+          const apiKey = readGeminiKeyFromEnv();
+          if (apiKey) {
+            const parts = savedAtts.map(a => ({ inline_data: { mime_type: a.mimeType, data: a.base64 } }));
+            parts.push({ text: userText });
+            const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.2 } }),
+            });
+            const gJson = await gRes.json();
+            const gReply = (gJson.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
+            if (gRes.ok && gReply) {
+              reply = gReply;
+              r.code = 0;
+            }
+          }
+        } catch {}
       }
-      appendChatHistory({ role: 'user', text: message, via: 'text' });
+
+      const publicImages = savedAtts.map(a => ({ url: a.url, name: a.name, mimeType: a.mimeType }));
+      appendChatHistory({ role: 'user', text: userText, via: 'text', images: publicImages });
       appendChatHistory({ role: 'ai', text: reply, via: 'text' });
-      return jsonResponse(res, 200, { ok: r.code === 0, reply, sessionId: nextSessionId });
+      return jsonResponse(res, 200, { ok: r.code === 0 || Boolean(reply && reply !== '응답 없음'), reply, sessionId: nextSessionId, images: publicImages });
     }
 
     // API: Persistent Chat History (PC <-> Phone synced KakaoTalk-style history)
@@ -2329,6 +2436,25 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
       }
     }
 
+    // Serve uploaded multimodal chat images/PDFs
+    if (pathname.startsWith('/chat_uploads/') && req.method === 'GET') {
+      let rel = '';
+      try { rel = decodeURIComponent(pathname.slice('/chat_uploads/'.length)); } catch { rel = pathname.slice('/chat_uploads/'.length); }
+      const safeUpload = path.normalize(path.join(CHAT_UPLOADS_DIR, path.basename(rel)));
+      if (!safeUpload.startsWith(CHAT_UPLOADS_DIR) || !fs.existsSync(safeUpload) || fs.statSync(safeUpload).isDirectory()) {
+        res.writeHead(404);
+        return res.end('Not Found');
+      }
+      const uExt = path.extname(safeUpload).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME[uExt] || 'application/octet-stream',
+        'Content-Length': fs.statSync(safeUpload).size,
+        'Cache-Control': 'public, max-age=604800',
+      });
+      fs.createReadStream(safeUpload).pipe(res);
+      return;
+    }
+
     // API: Direct APK download for Android in-app 1-tap update
     if (pathname === '/download/JarvisHub.apk' && req.method === 'GET') {
       const apkPath = path.join(PUBLIC_DIR, 'JarvisHub.apk');
@@ -2338,7 +2464,7 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
       }
       res.writeHead(200, {
         'Content-Type': 'application/vnd.android.package-archive',
-        'Content-Disposition': 'attachment; filename="JarvisHub-v2.3.0.apk"',
+        'Content-Disposition': 'attachment; filename="JarvisHub-v2.4.0.apk"',
         'Content-Length': fs.statSync(apkPath).size,
         'Cache-Control': 'no-store',
       });
