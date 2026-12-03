@@ -11,6 +11,17 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <script>
+    (function() {
+      try {
+        var q = new URLSearchParams(location.search);
+        var isMob = Boolean(window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp()) || window.innerWidth < 820;
+        if (isMob && !q.get('tab') && !q.get('action') && !sessionStorage.getItem('jarvis_boot_played')) {
+          document.documentElement.classList.add('boot-curtain');
+        }
+      } catch (e) {}
+    })();
+  </script>
   <style>
     :root {
       --bg: #0b1020;
@@ -409,6 +420,9 @@
       opacity: 1; transition: opacity 0.42s ease;
       touch-action: manipulation; user-select: none;
     }
+    html.boot-curtain body { background: #040812 !important; }
+    html.boot-curtain .app { opacity: 0; pointer-events: none; }
+    html.boot-curtain #jarvisBootOverlay.hidden { display: block !important; }
     .boot-overlay.hidden { display: none !important; }
     .boot-overlay.fading { opacity: 0; pointer-events: none; }
     #jarvisBootCanvas { width: 100%; height: 100%; display: block; }
@@ -4349,6 +4363,7 @@ async function playJarvisBootHud({ manual = false } = {}) {
 
   overlay.classList.remove('hidden', 'fading');
   __bootHudState.active = true;
+  setTimeout(() => document.documentElement.classList.remove('boot-curtain'), 250);
 
   let st = __bootHudState.cachedStatus || {
     ownerTitle: '보스',
@@ -4395,6 +4410,7 @@ async function playJarvisBootHud({ manual = false } = {}) {
     if (__bootHudState.raf) cancelAnimationFrame(__bootHudState.raf);
     if (__bootHudState.audio) { try { __bootHudState.audio.pause(); } catch {} }
     overlay.classList.add('fading');
+    document.documentElement.classList.remove('boot-curtain');
     setTimeout(() => {
       overlay.classList.add('hidden');
       overlay.classList.remove('fading');
@@ -4750,7 +4766,9 @@ if (brandTriggerEl) {
 const isPhoneBootTarget = Boolean(window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp()) || window.innerWidth < 820;
 if (isPhoneBootTarget && !initTab && !urlParams.get('action') && !sessionStorage.getItem('jarvis_boot_played')) {
   sessionStorage.setItem('jarvis_boot_played', '1');
-  setTimeout(() => playJarvisBootHud({ manual: false }), 120);
+  playJarvisBootHud({ manual: false });
+} else {
+  document.documentElement.classList.remove('boot-curtain');
 }
 </script>
 </body>

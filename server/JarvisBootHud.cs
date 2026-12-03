@@ -562,7 +562,7 @@ namespace JarvisBootHud
             DateTime now = DateTime.Now;
             string timeMain = now.ToString("HH:mm:ss", _koCulture);
             string msStr = now.ToString(".ff", _koCulture);
-            string dateStr = now.ToString("yyyy.MM.dd (ddd) // KST", _koCulture);
+            string dateStr = now.ToString("yyyy.MM.dd (ddd) // \\K\\S\\T", _koCulture);
 
             FormattedText ftMain = MakeText(timeMain, _chronoFont, 40.0, Color.FromRgb(248, 250, 252), aChrono);
             dc.DrawText(ftMain, new Point(chronoRect.Left + 18.0, chronoRect.Top + 14.0));
