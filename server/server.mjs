@@ -706,6 +706,14 @@ async function buildProactiveBriefingText(type = 'morning') {
   return lines.join('\n');
 }
 
+function normCallStemServer(s) {
+  return String(s || '')
+    .normalize('NFC')
+    .replace(/[\uFE0E\uFE0F]/g, '')
+    .replace(/\.(md|txt|m4a|mp3|wav|ogg|amr|3gp)$/i, '')
+    .trim();
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -713,6 +721,7 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.ico': 'image/x-icon',
   '.apk': 'application/vnd.android.package-archive',
 };
 
@@ -1655,6 +1664,21 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
     }
 
     // API: List saved call transcripts on Google Drive (+ cached phone call timeline)
+    // API: Save analyzed call transcript immediately from phone (beats Google Drive sync lag!)
+    if (pathname === '/api/call/save-md' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      const rawName = path.basename(String(body.fileName || '').trim());
+      const content = String(body.content || '');
+      if (!rawName || !content) return jsonResponse(res, 400, { ok: false, error: 'fileName/content 누락' });
+      const mdName = rawName.endsWith('.md') ? rawName : `${rawName}.md`;
+      fs.mkdirSync(GDRIVE_CALL_TEXT_DIR, { recursive: true });
+      fs.writeFileSync(path.join(GDRIVE_CALL_TEXT_DIR, mdName), content, 'utf8');
+      invalidateCallScanCache();
+      globalThis.__callListFilesCache = null;
+      return jsonResponse(res, 200, { ok: true, fileName: mdName });
+    }
+
+    // API: List analyzed calls from Google Drive + cached phone calls (4s dir cache)
     if (pathname === '/api/call/list' && req.method === 'GET') {
       const hasMyVoice = fs.existsSync(path.join(__dirname, 'my_voice_anchor.m4a'));
       let phoneCalls = [];
@@ -1668,14 +1692,21 @@ ${recentHist ? `\n[직전 대화 맥락]\n${recentHist}` : ''}`;
       if (!fs.existsSync(GDRIVE_CALL_TEXT_DIR)) {
         return jsonResponse(res, 200, { ok: true, hasMyVoice, files: [], phoneCalls });
       }
-      const files = fs.readdirSync(GDRIVE_CALL_TEXT_DIR)
-        .filter(f => f.endsWith('.md') || f.endsWith('.txt'))
-        .map(f => {
-          const st = fs.statSync(path.join(GDRIVE_CALL_TEXT_DIR, f));
-          return { name: f, size: st.size, mtime: st.mtimeMs };
-        })
-        .sort((a, b) => b.mtime - a.mtime)
-        .slice(0, 100);
+      const nowMs = Date.now();
+      let files;
+      if (globalThis.__callListFilesCache && (nowMs - globalThis.__callListFilesCache.ts < 4000)) {
+        files = globalThis.__callListFilesCache.files;
+      } else {
+        files = fs.readdirSync(GDRIVE_CALL_TEXT_DIR)
+          .filter(f => f.endsWith('.md') || f.endsWith('.txt'))
+          .map(f => {
+            const st = fs.statSync(path.join(GDRIVE_CALL_TEXT_DIR, f));
+            return { name: f, size: st.size, mtime: st.mtimeMs };
+          })
+          .sort((a, b) => b.mtime - a.mtime)
+          .slice(0, 120);
+        globalThis.__callListFilesCache = { ts: nowMs, files };
+      }
       return jsonResponse(res, 200, { ok: true, hasMyVoice, files, phoneCalls });
     }
 
@@ -2199,10 +2230,18 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
       return;
     }
 
-    // API: Read a call transcript from Google Drive
+    // API: Read a call transcript from Google Drive (Unicode NFC/emoji-safe)
     if (pathname === '/api/call/read' && req.method === 'GET') {
-      const name = path.basename(url.searchParams.get('name') || '');
-      const full = path.join(GDRIVE_CALL_TEXT_DIR, name);
+      let name = path.basename(url.searchParams.get('name') || '');
+      let full = path.join(GDRIVE_CALL_TEXT_DIR, name);
+      if (name && !fs.existsSync(full) && fs.existsSync(GDRIVE_CALL_TEXT_DIR)) {
+        const targetNorm = normCallStemServer(name);
+        const matched = fs.readdirSync(GDRIVE_CALL_TEXT_DIR).find(f => normCallStemServer(f) === targetNorm);
+        if (matched) {
+          name = matched;
+          full = path.join(GDRIVE_CALL_TEXT_DIR, matched);
+        }
+      }
       if (!name || !fs.existsSync(full)) return jsonResponse(res, 404, { error: '파일을 찾을 수 없습니다.' });
       const content = fs.readFileSync(full, 'utf8');
       const stem = name.replace(/\.md$/i, '');
@@ -2220,7 +2259,8 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
       const nowD = new Date();
       const pad2 = n => String(n).padStart(2, '0');
       const nowStr = `${localDateStr(nowD)}_${pad2(nowD.getHours())}-${pad2(nowD.getMinutes())}`;
-      const finalAudioName = safeBase.includes('202') ? safeBase : `${nowStr}_${safeBase}`;
+      const hasCallTs = /_(?:20\d{12}|\d{6}_\d{6})/.test(safeBase) || safeBase.includes('202');
+      const finalAudioName = hasCallTs ? safeBase : `${nowStr}_${safeBase}`;
       const finalMdName = `${path.basename(finalAudioName, ext)}.md`;
 
       fs.mkdirSync(GDRIVE_CALL_AUDIO_DIR, { recursive: true });
@@ -2251,6 +2291,8 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
 
         const gdriveMdPath = path.join(GDRIVE_CALL_TEXT_DIR, finalMdName);
         fs.writeFileSync(gdriveMdPath, mdContent, 'utf8');
+        invalidateCallScanCache();
+        globalThis.__callListFilesCache = null;
 
         // 3. Proactive Post-Call Urgent Action Hook (notify JarvisHub PC Tray + Android App!)
         try {
@@ -2285,6 +2327,23 @@ ${extraBlocks.length ? '\n' + extraBlocks.join('\n\n') + '\n' : ''}
         // Delete local temporary audio file immediately
         try { fs.unlinkSync(tmpAudio); } catch {}
       }
+    }
+
+    // API: Direct APK download for Android in-app 1-tap update
+    if (pathname === '/download/JarvisHub.apk' && req.method === 'GET') {
+      const apkPath = path.join(PUBLIC_DIR, 'JarvisHub.apk');
+      if (!fs.existsSync(apkPath)) {
+        res.writeHead(404);
+        return res.end('APK not built yet');
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Disposition': 'attachment; filename="JarvisHub-v2.3.0.apk"',
+        'Content-Length': fs.statSync(apkPath).size,
+        'Cache-Control': 'no-store',
+      });
+      fs.createReadStream(apkPath).pipe(res);
+      return;
     }
 
     // Static files

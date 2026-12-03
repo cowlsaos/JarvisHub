@@ -7,7 +7,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <title>JarvisHub</title>
   <link rel="manifest" href="/manifest.json" />
-  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <style>
     :root {
       --bg: #0b1020;
@@ -1418,28 +1421,46 @@ if (window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBr
   latestCallBtn.classList.add('hidden');
 }
 
+function normCallStem(s) {
+  return String(s || '')
+    .normalize('NFC')
+    .replace(/[\uFE0E\uFE0F]/g, '')
+    .replace(/\.(md|txt|m4a|mp3|wav|ogg|amr|3gp)$/i, '')
+    .trim();
+}
+
 window.onLatestCallStatus = (msg) => { callStatusBar.textContent = msg; };
 window.onLatestCallDone = async (rawJson) => {
   analyzingStems.clear();
   try {
     const data = JSON.parse(rawJson);
     if (!data.ok) throw new Error(data.error || '분석 실패');
-    callStatusBar.textContent = `✅ 분석 완료! 구글드라이브 저장됨: ${data.fileName}`;
-    // Immediately mark this call as analyzed in cachedTimeline so tapping Back shows "✅ 분석됨" at the same scroll position!
+    callStatusBar.textContent = `✅ 분석 완료! 저장 중: ${data.fileName}`;
+    if (data.fileName && data.content) {
+      fetch('/api/call/save-md', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileName: data.fileName, content: data.content }),
+      }).catch(() => {});
+    }
     const doneStem = String(data.fileName || '').replace(/\.md$/i, '');
-    const hit = cachedTimeline.find(x => x.stem === doneStem);
+    const doneNorm = normCallStem(doneStem);
+    const hit = cachedTimeline.find(x => normCallStem(x.stem) === doneNorm);
     if (hit) {
       hit.analyzed = true;
       hit.mdName = data.fileName;
+      lastCallTimelineSig = '';
       const analyzedCnt = cachedTimeline.filter(x => x.analyzed).length;
       callStatusBar.textContent = `📞 전체 ${cachedTimeline.length}건 · 분석 완료 ${analyzedCnt}건`;
       renderCallTimeline(document.getElementById('callSearchInput').value);
     }
+    if (typeof viewCache !== 'undefined') {
+      viewCache.pulse = null; viewCache.pulseSig = '';
+      viewCache.callRev = null; viewCache.callRevSig = '';
+    }
     const doneLabel = doneStem.replace(/^통화\s*/, '').slice(0, 32);
     showToast(`✅ 통화 분석 완료: ${doneLabel}`);
-    if (!hit) {
-      await loadCallList();
-    }
+    setTimeout(() => loadCallList({ silent: true }), 800);
   } catch (e) {
     callStatusBar.textContent = '❌ 실패: ' + e.message;
     renderCallTimeline(document.getElementById('callSearchInput').value);
@@ -1587,97 +1608,156 @@ function renderCallTimeline(filterQ = '') {
   }
 }
 
-async function loadCallList() {
-  attachOngoingNativeRecordingIfAny();
-  callReaderPane.classList.add('hidden');
-  callListPane.classList.remove('hidden');
-  document.getElementById('callSearchBar').classList.remove('hidden');
-  callListPane.innerHTML = '<div class="msg system">통화 타임라인 불러오는 중...</div>';
-
-  const byStem = new Map();
-
-  // 1. Load analyzed transcripts from Google Drive (+ cached phone calls for PC)
-  let serverPhoneCalls = [];
+let lastCallTimelineSig = '';
+let callListLoading = false;
+function getAutoTriedSet() {
+  try { return new Set(JSON.parse(sessionStorage.getItem('jarvis_auto_tried') || '[]')); } catch { return new Set(); }
+}
+function markAutoTried(nKey) {
   try {
-    const res = await fetch('/api/call/list');
-    const data = await res.json();
-    serverPhoneCalls = data.phoneCalls || [];
-    for (const f of (data.files || [])) {
-      const info = parseCallDisplay(f.name, f.mtime);
-      byStem.set(info.stem, {
-        stem: info.stem,
-        cleanName: info.cleanName,
-        tsMs: info.tsMs,
-        dateGroup: formatDateGroup(info.tsMs),
-        analyzed: true,
-        mdName: f.name,
-      });
-    }
+    const s = getAutoTriedSet();
+    s.add(nKey);
+    sessionStorage.setItem('jarvis_auto_tried', JSON.stringify(Array.from(s).slice(-80)));
   } catch {}
+}
 
-  // 2. Merge live Galaxy Recordings list (native app) OR synced phone list (PC browser)
-  let localList = [];
-  if (window.AndroidBridge && window.AndroidBridge.listRecentCalls) {
+async function loadCallList(opts = {}) {
+  const silent = Boolean(opts && opts.silent);
+  attachOngoingNativeRecordingIfAny();
+  if (!silent) {
+    callReaderPane.classList.add('hidden');
+    callListPane.classList.remove('hidden');
+    document.getElementById('callSearchBar').classList.remove('hidden');
+  }
+  if (callListLoading) return;
+  callListLoading = true;
+  try {
+    if (!cachedTimeline.length && !silent) {
+      callListPane.innerHTML = '<div class="msg system">통화 타임라인 불러오는 중...</div>';
+    }
+
+    const byStem = new Map();
+
+    // 1. Load analyzed transcripts from PC server / Google Drive (+ cached phone calls for PC)
+    let serverPhoneCalls = [];
     try {
-      localList = JSON.parse(window.AndroidBridge.listRecentCalls() || '[]');
-      // Auto-sync to PC server in background so PC browser shows the exact same 300-call timeline
-      if (localList.length) {
-        fetch('/api/call/sync-list', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ calls: localList }),
-        }).catch(() => {});
-        // Also check if PC queued any call for analysis (ADB-free!)
-        fetch('/api/call/pending').then(r => r.json()).then(p => {
-          const q = (p && p.queue) || [];
-          if (!q.length) return;
-          const targetName = q[0];
-          const match = localList.find(x => x.name === targetName);
-          if (match && match.uri && !analyzingStems.has(parseCallDisplay(match.name, match.dateMs).stem)) {
-            fetch('/api/call/pending/clear', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: targetName }),
-            }).catch(() => {});
-            analyzingStems.add(parseCallDisplay(match.name, match.dateMs).stem);
-            showToast(`📲 PC에서 예약한 "${parseCallDisplay(match.name, match.dateMs).cleanName}" 분석을 시작합니다!`);
-            window.AndroidBridge.uploadCallByUri(match.uri, match.name);
-          }
-        }).catch(() => {});
+      const res = await fetch('/api/call/list');
+      const data = await res.json();
+      serverPhoneCalls = data.phoneCalls || [];
+      for (const f of (data.files || [])) {
+        const info = parseCallDisplay(f.name, f.mtime);
+        const nKey = normCallStem(info.stem);
+        byStem.set(nKey, {
+          stem: info.stem,
+          cleanName: info.cleanName,
+          tsMs: info.tsMs,
+          dateGroup: formatDateGroup(info.tsMs),
+          analyzed: true,
+          mdName: f.name,
+        });
       }
     } catch {}
-  } else {
-    localList = serverPhoneCalls;
-  }
 
-  for (const lc of localList) {
-    const info = parseCallDisplay(lc.name, lc.dateMs);
-    if (byStem.has(info.stem)) {
-      const ex = byStem.get(info.stem);
-      ex.localUri = lc.uri || '';
-      ex.localName = lc.name;
-      if (lc.durationMs) ex.durationMs = lc.durationMs;
-      if (lc.dir) ex.dir = lc.dir;
-      if (!ex.tsMs && info.tsMs) { ex.tsMs = info.tsMs; ex.dateGroup = formatDateGroup(info.tsMs); }
+    // 2. Merge live Galaxy Recordings list (native app) OR synced phone list (PC browser)
+    let localList = [];
+    const hasNativeCalls = Boolean(window.AndroidBridge && window.AndroidBridge.listRecentCalls);
+    if (hasNativeCalls) {
+      try {
+        localList = JSON.parse(window.AndroidBridge.listRecentCalls() || '[]');
+        if (localList.length) {
+          fetch('/api/call/sync-list', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ calls: localList }),
+          }).catch(() => {});
+          fetch('/api/call/pending').then(r => r.json()).then(p => {
+            const q = (p && p.queue) || [];
+            if (!q.length) return;
+            const targetName = q[0];
+            const match = localList.find(x => x.name === targetName);
+            if (match && match.uri && !analyzingStems.has(parseCallDisplay(match.name, match.dateMs).stem)) {
+              fetch('/api/call/pending/clear', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: targetName }),
+              }).catch(() => {});
+              analyzingStems.add(parseCallDisplay(match.name, match.dateMs).stem);
+              showToast(`📲 PC에서 예약한 "${parseCallDisplay(match.name, match.dateMs).cleanName}" 분석을 시작합니다!`);
+              window.AndroidBridge.uploadCallByUri(match.uri, match.name);
+            }
+          }).catch(() => {});
+        }
+      } catch {}
     } else {
-      byStem.set(info.stem, {
-        stem: info.stem,
-        cleanName: info.cleanName,
-        tsMs: info.tsMs,
-        dateGroup: formatDateGroup(info.tsMs),
-        analyzed: false,
-        localUri: lc.uri || '',
-        localName: lc.name,
-        durationMs: lc.durationMs || 0,
-        dir: lc.dir || '',
-      });
+      localList = serverPhoneCalls;
     }
-  }
 
-  cachedTimeline = Array.from(byStem.values()).sort((a, b) => (b.tsMs || 0) - (a.tsMs || 0));
-  const analyzedCnt = cachedTimeline.filter(x => x.analyzed).length;
-  callStatusBar.textContent = `📞 전체 ${cachedTimeline.length}건 · 분석 완료 ${analyzedCnt}건 (미분석 통화를 탭하면 바로 분석됩니다)`;
-  renderCallTimeline(document.getElementById('callSearchInput').value);
+    for (const lc of localList) {
+      const info = parseCallDisplay(lc.name, lc.dateMs);
+      const nKey = normCallStem(info.stem);
+      let ex = byStem.get(nKey);
+      if (!ex && info.tsMs) {
+        for (const v of byStem.values()) {
+          if (v.analyzed && v.cleanName === info.cleanName && Math.abs((v.tsMs || 0) - info.tsMs) <= 5000) {
+            ex = v;
+            break;
+          }
+        }
+      }
+      if (ex) {
+        ex.localUri = lc.uri || '';
+        ex.localName = lc.name;
+        if (lc.durationMs) ex.durationMs = lc.durationMs;
+        if (lc.dir) ex.dir = lc.dir;
+        if (!ex.tsMs && info.tsMs) { ex.tsMs = info.tsMs; ex.dateGroup = formatDateGroup(info.tsMs); }
+      } else {
+        byStem.set(nKey, {
+          stem: info.stem,
+          cleanName: info.cleanName,
+          tsMs: info.tsMs,
+          dateGroup: formatDateGroup(info.tsMs),
+          analyzed: false,
+          localUri: lc.uri || '',
+          localName: lc.name,
+          durationMs: lc.durationMs || 0,
+          dir: lc.dir || '',
+        });
+      }
+    }
+
+    cachedTimeline = Array.from(byStem.values()).sort((a, b) => (b.tsMs || 0) - (a.tsMs || 0));
+
+    // 3. Auto-catch-up any missed recent unanalyzed phone calls (last 24h, >=5s, 1 at a time) without user clicking Refresh
+    if (hasNativeCalls && window.AndroidBridge.uploadCallByUri && analyzingStems.size === 0) {
+      const cutoff24h = Date.now() - 86400000;
+      const autoTried = getAutoTriedSet();
+      const missed = cachedTimeline.find(it =>
+        !it.analyzed &&
+        it.localUri &&
+        (it.tsMs || 0) >= cutoff24h &&
+        (it.durationMs || 0) >= 5000 &&
+        (it.durationMs || 0) <= 1200000 &&
+        !autoTried.has(normCallStem(it.stem))
+      );
+      if (missed) {
+        markAutoTried(normCallStem(missed.stem));
+        analyzingStems.add(missed.stem);
+        window.AndroidBridge.uploadCallByUri(missed.localUri, missed.localName);
+      }
+    }
+
+    const sig = cachedTimeline.map(x => `${x.stem}:${x.analyzed ? 1 : 0}:${analyzingStems.has(x.stem) ? 1 : 0}:${x.dir || ''}:${x.durationMs || 0}`).join('|');
+    if (!silent || sig !== lastCallTimelineSig) {
+      lastCallTimelineSig = sig;
+      const prevScroll = callListPane.scrollTop;
+      const analyzedCnt = cachedTimeline.filter(x => x.analyzed).length;
+      callStatusBar.textContent = `📞 전체 ${cachedTimeline.length}건 · 분석 완료 ${analyzedCnt}건 (미분석 통화를 탭하면 바로 분석됩니다)`;
+      renderCallTimeline(document.getElementById('callSearchInput').value);
+      if (silent) callListPane.scrollTop = prevScroll;
+    }
+  } finally {
+    callListLoading = false;
+  }
 }
 
 let savedCallScrollTop = 0;
@@ -3046,10 +3126,10 @@ function renderPulseData(p) {
 
   if (window.AndroidBridge && window.AndroidBridge.isNativeApp && window.AndroidBridge.isNativeApp()) {
     const appVer = window.AndroidBridge.getAppVersion ? window.AndroidBridge.getAppVersion() : '1.x';
-    if (appVer !== '2.2.0') {
+    if (appVer !== '2.3.0') {
       const up = document.createElement('div');
       up.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;margin-bottom:12px;border-radius:10px;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.4);font-size:12.5px;';
-      up.innerHTML = `<span>📲 새 안드로이드 앱 <b>v2.2.0</b> 출시됨 (현재 ${escapeHtml(appVer)})</span><a href="/download/JarvisHub.apk" style="background:var(--accent);color:#061224;padding:5px 10px;border-radius:8px;font-weight:700;text-decoration:none;white-space:nowrap;">업데이트 설치</a>`;
+      up.innerHTML = `<span>📲 새 안드로이드 앱 <b>v2.3.0</b> (아크 리액터 아이콘·통화 자동매칭) 출시됨 (현재 ${escapeHtml(appVer)})</span><a href="/download/JarvisHub.apk" style="background:var(--accent);color:#061224;padding:5px 10px;border-radius:8px;font-weight:700;text-decoration:none;white-space:nowrap;">업데이트 설치</a>`;
       toolResult.appendChild(up);
     }
   }
@@ -3495,13 +3575,14 @@ window.handleAppBack = () => {
 let lastAutoSyncAt = 0;
 function syncCurrentViewOnResume() {
   const now = Date.now();
-  if (now - lastAutoSyncAt < 15000) return;
+  const minGap = document.getElementById('view-calls').classList.contains('active') ? 3000 : 12000;
+  if (now - lastAutoSyncAt < minGap) return;
   if (document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
   if (calDayModal && !calDayModal.classList.contains('hidden')) return;
   lastAutoSyncAt = now;
   if (!liveActive) loadJarvisChatHistory();
   if (document.getElementById('view-calls').classList.contains('active') && !callListPane.classList.contains('hidden')) {
-    loadCallList();
+    loadCallList({ silent: true });
   } else if (document.getElementById('view-tools').classList.contains('active')) {
     if (activeToolsSubTab === 'subReportBtn' && todoOpsInFlight === 0 && callRevInFlight === 0) loadDailyReport({ silent: true });
     else if (activeToolsSubTab === 'subCallRevBtn' && callRevInFlight === 0) loadCallReviewReport({ silent: true });
@@ -3510,6 +3591,18 @@ function syncCurrentViewOnResume() {
     else if (activeToolsSubTab === 'subTelosBtn') loadTelosEditor({ silent: true });
   }
 }
+window.onNativeAppResumed = () => {
+  lastAutoSyncAt = 0;
+  syncCurrentViewOnResume();
+  if (!document.getElementById('view-calls').classList.contains('active') && window.AndroidBridge && window.AndroidBridge.listRecentCalls) {
+    loadCallList({ silent: true });
+  }
+};
+setInterval(() => {
+  if (!document.hidden && document.getElementById('view-calls').classList.contains('active') && !callListPane.classList.contains('hidden')) {
+    loadCallList({ silent: true });
+  }
+}, 6000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncCurrentViewOnResume(); });
 window.addEventListener('focus', syncCurrentViewOnResume);
 

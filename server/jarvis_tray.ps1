@@ -12,8 +12,31 @@ public static class Win32Fg {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 }
 "@
+
+function Open-JarvisDesktopApp([string]$query = "") {
+  $edgeExe = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+  if (-not (Test-Path $edgeExe)) { $edgeExe = "C:\Program Files\Microsoft\Edge\Application\msedge.exe" }
+  if (-not $query) {
+    $existing = Get-Process -Name 'msedge' -ErrorAction SilentlyContinue |
+      Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.MainWindowTitle -like 'JarvisHub*' } |
+      Select-Object -First 1
+    if ($existing) {
+      [Win32Fg]::ShowWindow($existing.MainWindowHandle, 9) | Out-Null
+      [Win32Fg]::SetForegroundWindow($existing.MainWindowHandle) | Out-Null
+      return
+    }
+  }
+  if (Test-Path $edgeExe) {
+    $argStr = "--user-data-dir=`"D:\JarvisHub\pc_app_profile`" --app=`"http://127.0.0.1:8787$query`""
+    Start-Process -FilePath $edgeExe -ArgumentList $argStr
+  } else {
+    Start-Process "http://127.0.0.1:8787$query"
+  }
+}
 
 $serverScript = "D:\JarvisHub\server.mjs"
 $nodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
@@ -123,24 +146,26 @@ function Ensure-JarvisNode {
 
 Ensure-JarvisNode
 
-$iconOn = New-JarvisIcon $true
-$iconOff = New-JarvisIcon $false
+$icoOnPath = "D:\JarvisHub\public\favicon.ico"
+$icoOffPath = "D:\JarvisHub\public\tray_off.ico"
+$iconOn = if (Test-Path $icoOnPath) { New-Object System.Drawing.Icon($icoOnPath, 32, 32) } else { New-JarvisIcon $true }
+$iconOff = if (Test-Path $icoOffPath) { New-Object System.Drawing.Icon($icoOffPath, 32, 32) } else { New-JarvisIcon $false }
 
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $tray.Icon = $iconOn
-$tray.Text = "JarvisHub 실행 중 (클릭: PC 버전 열기)"
+$tray.Text = "JarvisHub 실행 중 (클릭: PC 앱 열기)"
 $tray.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 
-$miOpen = $menu.Items.Add("⚡ JarvisHub PC 버전 열기")
-$miOpen.Add_Click({ Start-Process "http://127.0.0.1:8787" })
+$miOpen = $menu.Items.Add("⚡ JarvisHub 프로그램 열기")
+$miOpen.Add_Click({ Open-JarvisDesktopApp })
 
 $miRestart = $menu.Items.Add("🔄 서버 재시작")
 $miRestart.Add_Click({
   Start-JarvisNode
   $tray.Icon = $iconOn
-  $tray.Text = "JarvisHub 실행 중 (클릭: PC 버전 열기)"
+  $tray.Text = "JarvisHub 실행 중 (클릭: PC 앱 열기)"
   $tray.ShowBalloonTip(2000, "JarvisHub", "서버를 재시작했습니다.", [System.Windows.Forms.ToolTipIcon]::Info)
 })
 
@@ -160,15 +185,15 @@ $miExit.Add_Click({
 
 $tray.ContextMenuStrip = $menu
 
-# Left-click opens JarvisHub PC UI immediately!
+# Left-click opens/focuses standalone JarvisHub desktop app!
 $tray.Add_MouseClick({
   param($s, $e)
   if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
-    Start-Process "http://127.0.0.1:8787"
+    Open-JarvisDesktopApp
   }
 })
 $tray.Add_BalloonTipClicked({
-  Start-Process ("http://127.0.0.1:8787/?tab=" + $script:lastNotifTab)
+  Open-JarvisDesktopApp ("/?tab=" + $script:lastNotifTab)
 })
 
 # Watchdog timer: auto-restart node + poll native JarvisHub notifications

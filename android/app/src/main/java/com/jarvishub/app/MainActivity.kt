@@ -56,6 +56,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     companion object {
         private const val HUB_URL = "https://your-pc.your-tailnet.ts.net/"
         private const val UPLOAD_URL = "https://your-pc.your-tailnet.ts.net/api/call/upload"
+        private const val SAVE_MD_URL = "https://your-pc.your-tailnet.ts.net/api/call/save-md"
         private const val BRIDGE_CFG_URL = "https://your-pc.your-tailnet.ts.net/api/config/bridge"
         private const val VOICE_ANCHOR_URL = "https://your-pc.your-tailnet.ts.net/api/voice-anchor"
     }
@@ -310,6 +311,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         updateCallProximityProtection()
         startForegroundAlertPoll()
+        evalJs("window.onNativeAppResumed && window.onNativeAppResumed()")
     }
 
     override fun onPause() {
@@ -657,12 +659,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         if (markdown.isBlank()) throw RuntimeException("폰 직접 Gemini 오류: $lastErr")
 
-        // Archive to Google Drive via Apps Script asynchronously in background so UI displays immediately!
+        // Save .md directly to PC server (<0.2s) AND archive to Google Drive via Apps Script asynchronously
         val scriptUrl = prefs.getString("appsScriptUrl", "") ?: ""
         val scriptToken = prefs.getString("appsScriptToken", "jarvis-jarvishub") ?: "jarvis-jarvishub"
         val mdFileName = callName.substringBeforeLast('.') + ".md"
-        if (scriptUrl.isNotBlank()) {
-            thread {
+        thread {
+            try {
+                val pConn = (URL(SAVE_MD_URL).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 4000
+                    readTimeout = 8000
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                val pPayload = JSONObject().put("fileName", mdFileName).put("content", markdown)
+                pConn.outputStream.use { it.write(pPayload.toString().toByteArray(Charsets.UTF_8)) }
+                pConn.responseCode
+                pConn.disconnect()
+            } catch (_: Exception) {}
+            if (scriptUrl.isNotBlank()) {
                 try {
                     val sConn = (URL(scriptUrl).openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
@@ -826,7 +841,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         fun isNativeApp(): Boolean = true
 
         @JavascriptInterface
-        fun getAppVersion(): String = "2.2.0"
+        fun getAppVersion(): String = "2.3.0"
 
         @JavascriptInterface
         fun getAudioRouteKind(): String = detectAudioRouteKind()

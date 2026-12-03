@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.telephony.TelephonyManager
 import android.util.Base64
@@ -51,10 +52,20 @@ class CallEndReceiver : BroadcastReceiver() {
 
             val pending = goAsync()
             thread {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val wl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvishub:callanalyze")?.apply {
+                    setReferenceCounted(false)
+                    try { acquire(180_000L) } catch (_: Exception) {}
+                }
                 try {
-                    // Wait 4.5s for ixi-O / Samsung to finish flushing the recording file
-                    Thread.sleep(4500L)
-                    val rec = findRecentRecording(context) ?: return@thread
+                    // Wait for ixi-O / Samsung to flush recording file (retry once at 8s)
+                    Thread.sleep(4000L)
+                    var rec = findRecentRecording(context)
+                    if (rec == null) {
+                        Thread.sleep(4000L)
+                        rec = findRecentRecording(context)
+                    }
+                    if (rec == null) return@thread
                     val (uri, rawName, cleanName, durationMs) = rec
 
                     // Skip accidental <5s calls
@@ -74,12 +85,14 @@ class CallEndReceiver : BroadcastReceiver() {
                     val apiKey = prefs.getString("geminiApiKey", "") ?: ""
                     if (apiKey.isBlank()) return@thread
 
-                    // 100% silent background auto-analysis (no notification spam after calls!)
+                    // 100% silent background auto-analysis (push .md to PC server immediately, then Apps Script)
                     val markdown = runGeminiAutoAnalyze(context, prefs, apiKey, rawName, audioBytes)
                     val mdName = rawName.substringBeforeLast('.') + ".md"
+                    saveMdToPcServer(mdName, markdown)
                     saveToAppsScript(prefs, mdName, markdown, rawName, audioBytes)
                 } catch (_: Exception) {
                 } finally {
+                    try { if (wl?.isHeld == true) wl.release() } catch (_: Exception) {}
                     pending.finish()
                 }
             }
@@ -234,6 +247,22 @@ class CallEndReceiver : BroadcastReceiver() {
         }
         if (out.isBlank()) throw RuntimeException("Gemini 분석 응답 비어 있음")
         return out
+    }
+
+    private fun saveMdToPcServer(mdName: String, markdown: String) {
+        try {
+            val conn = (URL("https://your-pc.your-tailnet.ts.net/api/call/save-md").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 4000
+                readTimeout = 8000
+                setRequestProperty("Content-Type", "application/json")
+            }
+            val payload = JSONObject().put("fileName", mdName).put("content", markdown)
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            conn.responseCode
+            conn.disconnect()
+        } catch (_: Exception) {}
     }
 
     private fun saveToAppsScript(
