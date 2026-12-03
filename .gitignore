@@ -32,3 +32,10 @@ android/.idea/
 *.iml
 .DS_Store
 Thumbs.db
+
+# Desktop HUD binaries & profiles
+*.exe
+*.dll
+hud_wv2_profile/
+pc_app_profile/
+desktop_bg_live.jpg

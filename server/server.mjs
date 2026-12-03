@@ -306,11 +306,12 @@ function findWhisperPython() {
 }
 const WHISPER_PY = findWhisperPython();
 
-function jsonResponse(res, status, data) {
+function jsonResponse(res, status, data, extraHeaders = {}) {
   const body = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   res.end(body);
 }
@@ -1093,7 +1094,7 @@ const server = http.createServer(async (req, res) => {
         activeTodos,
         todayEvents,
         hostLine: `${os.hostname()} · Windows 11 · JarvisHub v2.5`,
-      });
+      }, { 'Access-Control-Allow-Origin': '*' });
     }
 
     if (pathname === '/api/boot-sequence/trigger' && req.method === 'POST') {
