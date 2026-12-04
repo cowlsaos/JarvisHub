@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Media;
 using System.Runtime.InteropServices;
@@ -25,10 +26,24 @@ namespace JarvisBootHud
         [DllImport("dwmapi.dll")]
         private static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
 
+        [DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
         private readonly WebView2 _webView;
         private readonly SoundPlayer _player;
         private readonly string _baseDir;
+        private System.Windows.Forms.Timer _bootGuard;
         private bool _audioStarted = false;
+        private bool _isMiniOrb = false;
         private bool _closing = false;
 
         public TransparentBootForm(string baseDir)
@@ -65,7 +80,8 @@ namespace JarvisBootHud
             {
                 if (e.KeyCode == Keys.Escape)
                 {
-                    CloseHud();
+                    if (_isMiniOrb) CloseHud();
+                    else DockMiniOrb();
                 }
             };
         }
@@ -127,20 +143,48 @@ namespace JarvisBootHud
                 };
                 _webView.Source = new Uri("https://jarvis.local/boot_hud.html?mode=desktop");
 
-                // Safety watchdog timeout (14s) so overlay can never hang
-                System.Windows.Forms.Timer guard = new System.Windows.Forms.Timer();
-                guard.Interval = 14000;
-                guard.Tick += delegate(object gs, EventArgs ge)
+                // Safety watchdog timeout (14s) during boot phase only; stopped when docked to mini-orb
+                _bootGuard = new System.Windows.Forms.Timer();
+                _bootGuard.Interval = 14000;
+                _bootGuard.Tick += delegate(object gs, EventArgs ge)
                 {
-                    guard.Stop();
-                    CloseHud();
+                    if (_bootGuard != null) _bootGuard.Stop();
+                    if (!_isMiniOrb) CloseHud();
                 };
-                guard.Start();
+                _bootGuard.Start();
             }
             catch
             {
                 CloseHud();
             }
+        }
+
+        private void DockMiniOrb()
+        {
+            if (_isMiniOrb || _closing) return;
+            _isMiniOrb = true;
+            if (_bootGuard != null)
+            {
+                try { _bootGuard.Stop(); _bootGuard.Dispose(); } catch { }
+                _bootGuard = null;
+            }
+            if (_player != null) { try { _player.Stop(); } catch { } }
+
+            try
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                int size = 96;
+                this.Bounds = new Rectangle(wa.Right - size - 18, wa.Bottom - size - 18, size, size);
+                GraphicsPath gp = new GraphicsPath();
+                gp.AddEllipse(0, 0, size, size);
+                this.Region = new Region(gp);
+                this.TopMost = true;
+                if (_webView != null)
+                {
+                    _webView.Bounds = new Rectangle(0, 0, size, size);
+                }
+            }
+            catch { }
         }
 
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -157,10 +201,23 @@ namespace JarvisBootHud
                         if (_player != null) { try { _player.Play(); } catch { } }
                     }
                 }
+                else if (msg == "dock_mini")
+                {
+                    DockMiniOrb();
+                }
+                else if (msg == "drag_move")
+                {
+                    try
+                    {
+                        ReleaseCapture();
+                        SendMessage(this.Handle, 0x00A1, (IntPtr)2, IntPtr.Zero);
+                    }
+                    catch { }
+                }
                 else if (msg == "open_app")
                 {
-                    LaunchJarvisDesktopApp();
-                    CloseHud();
+                    LaunchOrFocusJarvisDesktopApp();
+                    if (!_isMiniOrb) CloseHud();
                 }
                 else if (msg == "close")
                 {
@@ -170,10 +227,21 @@ namespace JarvisBootHud
             catch { }
         }
 
-        private void LaunchJarvisDesktopApp()
+        private void LaunchOrFocusJarvisDesktopApp()
         {
             try
             {
+                foreach (Process p in Process.GetProcessesByName("msedge"))
+                {
+                    if (p.MainWindowHandle != IntPtr.Zero &&
+                        !string.IsNullOrEmpty(p.MainWindowTitle) &&
+                        p.MainWindowTitle.StartsWith("JarvisHub", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ShowWindow(p.MainWindowHandle, 9);
+                        SetForegroundWindow(p.MainWindowHandle);
+                        return;
+                    }
+                }
                 string edge = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
                 if (!File.Exists(edge)) edge = @"C:\Program Files\Microsoft\Edge\Application\msedge.exe";
                 if (File.Exists(edge))
@@ -195,6 +263,7 @@ namespace JarvisBootHud
         {
             if (_closing) return;
             _closing = true;
+            if (_bootGuard != null) { try { _bootGuard.Stop(); _bootGuard.Dispose(); } catch { } _bootGuard = null; }
             if (_player != null) { try { _player.Stop(); } catch { } }
             try { this.Close(); } catch { }
             try { Application.ExitThread(); } catch { }
@@ -209,6 +278,20 @@ namespace JarvisBootHud
         [STAThread]
         public static void Main()
         {
+            // Close any existing floating mini-orb / HUD so replaying boot sequence always starts fresh
+            try
+            {
+                int myId = Process.GetCurrentProcess().Id;
+                foreach (Process p in Process.GetProcessesByName("JarvisBootHud"))
+                {
+                    if (p.Id != myId)
+                    {
+                        try { p.Kill(); p.WaitForExit(1200); } catch { }
+                    }
+                }
+            }
+            catch { }
+
             bool createdNew = false;
             Mutex mutex = new Mutex(true, "Local\\JarvisBootHudActive", out createdNew);
             if (!createdNew) return;

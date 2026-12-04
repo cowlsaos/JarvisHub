@@ -51,6 +51,29 @@ function localDateStr(d = new Date()) {
 function localMonthStr(d = new Date()) {
   return localDateStr(d).slice(0, 7);
 }
+let __prevCpuSnap = null;
+function sampleCpuPct() {
+  try {
+    const cpus = os.cpus();
+    let idle = 0, total = 0;
+    for (const c of cpus) {
+      const t = c.times;
+      idle += t.idle;
+      total += t.user + t.nice + t.sys + t.idle + t.irq;
+    }
+    if (!__prevCpuSnap) {
+      __prevCpuSnap = { idle, total };
+      return Math.max(1, Math.min(100, Math.round((1 - idle / Math.max(1, total)) * 100)));
+    }
+    const dIdle = idle - __prevCpuSnap.idle;
+    const dTotal = total - __prevCpuSnap.total;
+    __prevCpuSnap = { idle, total };
+    if (dTotal <= 0) return 8;
+    return Math.max(1, Math.min(100, Math.round((1 - dIdle / dTotal) * 100)));
+  } catch {
+    return 12;
+  }
+}
 function readBridgeConfig() {
   try { return JSON.parse(fs.readFileSync(CONFIG_JSON, 'utf8')); } catch { return {}; }
 }
@@ -1267,6 +1290,8 @@ const server = http.createServer(async (req, res) => {
       const cfg = loadAppConfig();
       const totalMemGb = +(os.totalmem() / (1024 ** 3)).toFixed(1);
       const usedMemGb = +((os.totalmem() - os.freemem()) / (1024 ** 3)).toFixed(1);
+      const cpuPct = sampleCpuPct();
+      const memPct = Math.max(1, Math.min(100, Math.round((usedMemGb / Math.max(1, totalMemGb)) * 100)));
       let diskFreeGb = 0;
       try {
         const targetDrive = fs.existsSync('D:\\') ? 'D:\\' : 'C:\\';
@@ -1291,6 +1316,8 @@ const server = http.createServer(async (req, res) => {
         nas: nasOk ? 'CONNECTED' : 'STANDBY',
         memUsedGb: usedMemGb,
         memTotalGb: totalMemGb,
+        cpuPct,
+        memPct,
         diskFreeGb,
         pendingCalls,
         activeTodos,
